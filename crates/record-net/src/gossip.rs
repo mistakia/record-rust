@@ -28,12 +28,10 @@ pub fn strict_sign_message_id(source: &PeerId, sequence_number: u64) -> Option<V
 
 fn message_id(message: &gossipsub::Message) -> MessageId {
     match (message.source.as_ref(), message.sequence_number) {
-        (Some(source), Some(sequence_number)) => {
-            match strict_sign_message_id(source, sequence_number) {
-                Some(id) => MessageId::new(&id),
-                None => MessageId::new(&message.data),
-            }
-        }
+        (Some(source), Some(sequence_number)) => match strict_sign_message_id(source, sequence_number) {
+            Some(id) => MessageId::new(&id),
+            None => MessageId::new(&message.data),
+        },
         // Unsigned messages are rejected under Strict validation before this matters.
         _ => MessageId::new(&message.data),
     }
@@ -58,9 +56,7 @@ mod tests {
     /// (scripts/check-message-id.mjs).
     #[test]
     fn strict_sign_message_id_matches_js() {
-        let source: PeerId = "12D3KooWSa5aniKs5M5r2gdq3jKEBoYS94beA19SKJZK9EQfiwPt"
-            .parse()
-            .unwrap();
+        let source: PeerId = "12D3KooWSa5aniKs5M5r2gdq3jKEBoYS94beA19SKJZK9EQfiwPt".parse().unwrap();
         let id = strict_sign_message_id(&source, 1_792_121_272_966_367_001).unwrap();
         assert_eq!(
             hex::encode(id),

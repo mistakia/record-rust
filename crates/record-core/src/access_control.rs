@@ -46,11 +46,7 @@ pub struct AccessControlChain {
 }
 
 /// Derive the chain and address for a single-key library (§3.6.1).
-pub fn derive_library(
-    public_key_hex: &str,
-    library_type: &str,
-    discriminator: &str,
-) -> Result<AccessControlChain> {
+pub fn derive_library(public_key_hex: &str, library_type: &str, discriminator: &str) -> Result<AccessControlChain> {
     let write_list = WriteList {
         write: vec![public_key_hex.to_owned()],
     };

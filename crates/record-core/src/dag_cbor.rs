@@ -32,20 +32,20 @@ pub fn ipld_from_json(value: &serde_json::Value) -> Result<Ipld> {
         Value::Null => Ipld::Null,
         Value::Bool(flag) => Ipld::Bool(*flag),
         Value::Number(number) => {
-            if let Some(integer) = number.as_i64() {
-                Ipld::Integer(integer.into())
-            } else if let Some(integer) = number.as_u64() {
-                Ipld::Integer(integer.into())
-            } else {
-                let float = number.as_f64().unwrap_or(f64::NAN);
-                if !float.is_finite() {
-                    bail!("non-finite number has no dag-cbor encoding");
-                }
-                if float.fract() == 0.0 && float.abs() <= MAX_SAFE_INTEGER {
-                    Ipld::Integer(float as i128)
-                } else {
-                    Ipld::Float(float)
-                }
+            // JavaScript holds every number as a float, so an integer literal
+            // outside the safe range is already a float before it is encoded.
+            let float = number.as_f64().unwrap_or(f64::NAN);
+            if !float.is_finite() {
+                bail!("non-finite number has no dag-cbor encoding");
+            }
+            let safe_integer = number
+                .as_i64()
+                .map(i128::from)
+                .or_else(|| number.as_u64().map(i128::from));
+            match safe_integer {
+                Some(integer) if (integer.unsigned_abs() as f64) <= MAX_SAFE_INTEGER => Ipld::Integer(integer),
+                _ if float.fract() == 0.0 && float.abs() <= MAX_SAFE_INTEGER => Ipld::Integer(float as i128),
+                _ => Ipld::Float(float),
             }
         }
         Value::String(text) => Ipld::String(text.clone()),
@@ -57,4 +57,19 @@ pub fn ipld_from_json(value: &serde_json::Value) -> Result<Ipld> {
                 .collect::<Result<BTreeMap<_, _>>>()?,
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_follow_javascript() {
+        let parse = |text: &str| ipld_from_json(&serde_json::from_str(text).unwrap()).unwrap();
+        assert_eq!(parse("1"), Ipld::Integer(1));
+        assert_eq!(parse("1.0"), Ipld::Integer(1));
+        assert_eq!(parse("270.5"), Ipld::Float(270.5));
+        assert_eq!(parse("9007199254740991"), Ipld::Integer(9_007_199_254_740_991));
+        assert_eq!(parse("9007199254740993"), Ipld::Float(9_007_199_254_740_992.0));
+    }
 }

@@ -19,6 +19,8 @@ use tokio::time::{sleep_until, Instant};
 
 /// Largest multihash a block CID carries: sha3-512 is 64 bytes.
 pub const MAX_MULTIHASH_BYTES: usize = 64;
+/// Blocks requested from bitswap in one call; callers split larger sets.
+pub const MAX_BLOCKS_PER_FETCH: usize = 128;
 pub const AGENT_VERSION: &str = concat!("record-rust/", env!("CARGO_PKG_VERSION"));
 
 #[derive(NetworkBehaviour)]
@@ -42,11 +44,11 @@ pub struct GossipMessage {
 
 pub struct Session {
     swarm: Swarm<RecordBehaviour>,
-    connected: HashSet<PeerId>,
     identified: HashMap<PeerId, identify::Info>,
     topic_peers: HashSet<(TopicHash, PeerId)>,
     messages: VecDeque<GossipMessage>,
     block_results: HashMap<QueryId, Result<Vec<u8>, String>>,
+    cancelled_queries: HashSet<QueryId>,
 }
 
 impl Session {
@@ -65,15 +67,15 @@ impl Session {
             gossipsub: gossip::build_gossipsub(keypair)?,
             bitswap: beetswap::Behaviour::new(blockstore),
         };
-        let config = libp2p::swarm::Config::with_tokio_executor()
-            .with_idle_connection_timeout(Duration::from_secs(120));
+        let config =
+            libp2p::swarm::Config::with_tokio_executor().with_idle_connection_timeout(Duration::from_secs(120));
         Ok(Self {
             swarm: Swarm::new(transport, behaviour, peer_id, config),
-            connected: HashSet::new(),
             identified: HashMap::new(),
             topic_peers: HashSet::new(),
             messages: VecDeque::new(),
             block_results: HashMap::new(),
+            cancelled_queries: HashSet::new(),
         })
     }
 
@@ -88,11 +90,9 @@ impl Session {
         self.swarm
             .dial(address.clone())
             .with_context(|| format!("dial {address}"))?;
-        self.drive_until(timeout, |session| {
-            session.identified.contains_key(&peer).then_some(())
-        })
-        .await
-        .with_context(|| format!("connect and identify {peer}"))?;
+        self.drive_until(timeout, |session| session.identified.contains_key(&peer).then_some(()))
+            .await
+            .with_context(|| format!("connect and identify {peer}"))?;
         Ok(peer)
     }
 
@@ -105,12 +105,7 @@ impl Session {
     /// stream, so once it is here the peer can deliver to us. record-node
     /// answers a join with its heads at once, and js gossipsub drops that
     /// message when the join beats its outbound stream.
-    pub async fn join_peer_topic(
-        &mut self,
-        topic: &str,
-        peer: &PeerId,
-        timeout: Duration,
-    ) -> Result<TopicHash> {
+    pub async fn join_peer_topic(&mut self, topic: &str, peer: &PeerId, timeout: Duration) -> Result<TopicHash> {
         let hash = IdentTopic::new(topic).hash();
         self.wait_for_topic_peer(&hash, peer, timeout)
             .await
@@ -125,42 +120,23 @@ impl Session {
     }
 
     /// Wait until `peer` is known to be subscribed to `topic`.
-    pub async fn wait_for_topic_peer(
-        &mut self,
-        topic: &TopicHash,
-        peer: &PeerId,
-        timeout: Duration,
-    ) -> Result<()> {
+    pub async fn wait_for_topic_peer(&mut self, topic: &TopicHash, peer: &PeerId, timeout: Duration) -> Result<()> {
         let key = (topic.clone(), *peer);
-        self.drive_until(timeout, |session| {
-            session.topic_peers.contains(&key).then_some(())
-        })
-        .await
+        self.drive_until(timeout, |session| session.topic_peers.contains(&key).then_some(()))
+            .await
     }
 
     /// The next message on `topic`, waiting up to `timeout`.
-    pub async fn next_message(
-        &mut self,
-        topic: &TopicHash,
-        timeout: Duration,
-    ) -> Result<GossipMessage> {
+    pub async fn next_message(&mut self, topic: &TopicHash, timeout: Duration) -> Result<GossipMessage> {
         self.drive_until(timeout, |session| {
-            let index = session
-                .messages
-                .iter()
-                .position(|message| &message.topic == topic)?;
+            let index = session.messages.iter().position(|message| &message.topic == topic)?;
             session.messages.remove(index)
         })
         .await
     }
 
     /// Publish once a peer on the topic can take the message.
-    pub async fn publish(
-        &mut self,
-        topic: &str,
-        data: Vec<u8>,
-        timeout: Duration,
-    ) -> Result<Vec<u8>> {
+    pub async fn publish(&mut self, topic: &str, data: Vec<u8>, timeout: Duration) -> Result<Vec<u8>> {
         let topic = IdentTopic::new(topic);
         let deadline = Instant::now() + timeout;
         loop {
@@ -171,9 +147,7 @@ impl Session {
                 .publish(topic.clone(), data.clone())
             {
                 Ok(message_id) => return Ok(message_id.0),
-                Err(gossipsub::PublishError::NoPeersSubscribedToTopic)
-                    if Instant::now() < deadline =>
-                {
+                Err(gossipsub::PublishError::NoPeersSubscribedToTopic) if Instant::now() < deadline => {
                     self.pump(Duration::from_millis(200)).await;
                 }
                 Err(error) => bail!("publish on {topic}: {error}"),
@@ -183,11 +157,7 @@ impl Session {
 
     /// Fetch blocks over bitswap. beetswap checks each block against its
     /// CID's multihash before answering.
-    pub async fn fetch_blocks(
-        &mut self,
-        cids: &[Cid],
-        timeout: Duration,
-    ) -> Result<HashMap<Cid, Vec<u8>>> {
+    pub async fn fetch_blocks(&mut self, cids: &[Cid], timeout: Duration) -> Result<HashMap<Cid, Vec<u8>>> {
         let queries: Vec<(QueryId, Cid)> = cids
             .iter()
             .map(|cid| (self.swarm.behaviour_mut().bitswap.get(cid), *cid))
@@ -204,6 +174,7 @@ impl Session {
             for (query, _) in &queries {
                 if !self.block_results.contains_key(query) {
                     self.swarm.behaviour_mut().bitswap.cancel(*query);
+                    self.cancelled_queries.insert(*query);
                 }
             }
         }
@@ -234,11 +205,7 @@ impl Session {
         let _ = self.drive_until::<()>(duration, |_| None).await;
     }
 
-    async fn drive_until<T>(
-        &mut self,
-        timeout: Duration,
-        mut check: impl FnMut(&mut Self) -> Option<T>,
-    ) -> Result<T> {
+    async fn drive_until<T>(&mut self, timeout: Duration, mut check: impl FnMut(&mut Self) -> Option<T>) -> Result<T> {
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(value) = check(self) {
@@ -253,30 +220,17 @@ impl Session {
 
     fn handle_event(&mut self, event: SwarmEvent<RecordBehaviourEvent>) {
         match event {
-            SwarmEvent::ConnectionEstablished {
-                peer_id, endpoint, ..
-            } => {
+            SwarmEvent::ConnectionEstablished { peer_id, endpoint, .. } => {
                 tracing::info!(%peer_id, address = %endpoint.get_remote_address(), "connected");
-                self.connected.insert(peer_id);
             }
-            SwarmEvent::ConnectionClosed {
-                peer_id,
-                cause,
-                num_established,
-                ..
-            } => {
+            SwarmEvent::ConnectionClosed { peer_id, cause, .. } => {
                 tracing::info!(%peer_id, ?cause, "connection closed");
-                if num_established == 0 {
-                    self.connected.remove(&peer_id);
-                }
             }
             SwarmEvent::OutgoingConnectionError { peer_id, error, .. } => {
                 tracing::warn!(?peer_id, %error, "dial failed");
             }
             SwarmEvent::Behaviour(RecordBehaviourEvent::Identify(identify::Event::Received {
-                peer_id,
-                info,
-                ..
+                peer_id, info, ..
             })) => {
                 tracing::info!(%peer_id, agent = %info.agent_version, "identified");
                 self.identified.insert(peer_id, info);
@@ -306,10 +260,14 @@ impl Session {
             },
             SwarmEvent::Behaviour(RecordBehaviourEvent::Bitswap(event)) => match event {
                 beetswap::Event::GetQueryResponse { query_id, data } => {
-                    self.block_results.insert(query_id, Ok(data));
+                    if !self.cancelled_queries.remove(&query_id) {
+                        self.block_results.insert(query_id, Ok(data));
+                    }
                 }
                 beetswap::Event::GetQueryError { query_id, error } => {
-                    self.block_results.insert(query_id, Err(error.to_string()));
+                    if !self.cancelled_queries.remove(&query_id) {
+                        self.block_results.insert(query_id, Err(error.to_string()));
+                    }
                 }
             },
             other => tracing::trace!(?other, "swarm"),

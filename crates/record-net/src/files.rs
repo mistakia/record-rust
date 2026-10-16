@@ -1,7 +1,7 @@
 //! Fetch a UnixFS file (raw leaf or balanced dag-pb) over bitswap and
 //! reassemble its bytes.
 
-use crate::session::Session;
+use crate::session::{Session, MAX_BLOCKS_PER_FETCH};
 use anyhow::{anyhow, Result};
 use record_core::content_id::{DAG_PB_CODEC, RAW_CODEC};
 use record_core::Cid;
@@ -32,6 +32,7 @@ pub async fn fetch_file(session: &mut Session, root: Cid, timeout: Duration) -> 
                     let wanted: Vec<Cid> = pending
                         .into_iter()
                         .filter(|cid| !fetched.contains_key(cid))
+                        .take(MAX_BLOCKS_PER_FETCH)
                         .collect();
                     fetched.extend(session.fetch_blocks(&wanted, timeout).await?);
                 }
@@ -44,8 +45,6 @@ pub async fn fetch_file(session: &mut Session, root: Cid, timeout: Duration) -> 
             }
             Ok(bytes)
         }
-        codec => Err(anyhow!(
-            "file root {root} has codec {codec:#x}, not raw or dag-pb"
-        )),
+        codec => Err(anyhow!("file root {root} has codec {codec:#x}, not raw or dag-pb")),
     }
 }

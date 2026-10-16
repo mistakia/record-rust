@@ -10,6 +10,8 @@
 # relayed mode behind it, reachable only through a circuit. Uses the sibling
 # record-node checkout and the chirp fixture from the sibling record-docs.
 set -euo pipefail
+# Command substitutions such as $(seed_library) keep errexit.
+shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 active_dir=$(cd "$script_dir/../.." && pwd)
@@ -34,12 +36,19 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# Stop a role's node and wait until it has exited, so its data dir and ports
+# are free before anything reuses them.
 stop_role() {
-  local pid_file="$state_dir/$1.pid"
-  if [ -f "$pid_file" ]; then
-    kill "$(cat "$pid_file")" 2>/dev/null || true
-    rm -f "$pid_file"
-  fi
+  local pid_file="$state_dir/$1.pid" pid
+  [ -f "$pid_file" ] || return 0
+  pid=$(cat "$pid_file")
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.2
+  done
+  kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null || true
+  rm -f "$pid_file"
 }
 
 wait_for_api() {
@@ -115,6 +124,7 @@ seed_library() {
 import json, sys
 seeded = set(sys.argv[1].split())
 print(next(t["id"] for t in json.load(sys.stdin)["items"] if t["id"] not in seeded))' "$track_ids")
+  [ -n "$short_id" ] || { echo "the third track was not found after ingest" >&2; exit 1; }
   curl -sf -o /dev/null -X DELETE -G "$api/tracks/$short_id" --data-urlencode "library_address=$library"
   echo "$library"
 }
@@ -131,8 +141,11 @@ case "$command" in
     rm -rf "$state_dir/target-data" "$state_dir/relay-data"
     mkdir -p "$state_dir"
     allow_json=$(python3 -I -c 'import json,sys; print(json.dumps([p for p in sys.argv[1].split(",") if p]))' "$allow")
+    # loopback_network <port> <relay_server json> [<peer_allowlist json>]
     loopback_network() {
-      echo "{\"mode\":\"public\",\"listen\":[\"/ip4/127.0.0.1/tcp/$1\"],\"announce_addresses\":[],\"bootstrap\":[],\"mdns\":false,\"dht\":false,\"upnp\":false,\"mainline_rendezvous\":false,\"relay_server\":$2,\"peer_allowlist\":$3}"
+      local allowlist=""
+      [ -n "${3:-}" ] && allowlist=",\"peer_allowlist\":$3"
+      echo "{\"mode\":\"public\",\"listen\":[\"/ip4/127.0.0.1/tcp/$1\"],\"announce_addresses\":[],\"bootstrap\":[],\"mdns\":false,\"dht\":false,\"upnp\":false,\"mainline_rendezvous\":false,\"relay_server\":$2$allowlist}"
     }
 
     # Seed in public mode; a relayed target keeps the same data dir and key.
@@ -145,19 +158,23 @@ case "$command" in
 
     if [ "$relayed" = true ]; then
       stop_role target
-      sleep 1
       write_config relay "$relay_api_port" \
-        "$(loopback_network "$relay_p2p_port" "{\"allowed_peer_ids\":[\"$target_peer_id\"]}" null | sed 's/,"peer_allowlist":null//')"
+        "$(loopback_network "$relay_p2p_port" "{\"allowed_peer_ids\":[\"$target_peer_id\"]}")"
       start_role relay "$relay_api_port"
       relay_peer_id=$(settings_field "$relay_api_port" peer_id)
       relay_address="/ip4/127.0.0.1/tcp/$relay_p2p_port/p2p/$relay_peer_id"
       write_config target "$target_api_port" \
         "{\"mode\":\"relayed\",\"relay_address\":\"$relay_address\",\"listen\":[],\"announce_addresses\":[],\"bootstrap\":[],\"mdns\":false,\"dht\":false,\"upnp\":false,\"mainline_rendezvous\":false,\"relay_server\":false,\"peer_allowlist\":$allow_json}"
       start_role target "$target_api_port"
+      reserved=false
       for _ in $(seq 1 60); do
-        settings_field "$target_api_port" addresses | grep -q p2p-circuit && break
+        if settings_field "$target_api_port" addresses | grep -q p2p-circuit; then
+          reserved=true
+          break
+        fi
         sleep 0.5
       done
+      [ "$reserved" = true ] || { echo "the relayed target got no circuit address; see $state_dir/*.log" >&2; exit 1; }
       multiaddr="$relay_address/p2p-circuit/p2p/$target_peer_id"
     fi
 

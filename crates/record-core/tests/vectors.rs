@@ -18,8 +18,7 @@ fn vector_cases(file_name: &str) -> Vec<Value> {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../record-docs"));
     let path = docs.join("spec/fixtures/vectors").join(file_name);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
     let file: Value = serde_json::from_str(&text).unwrap();
     file["cases"].as_array().unwrap().clone()
 }
@@ -46,10 +45,7 @@ fn content_cid_vector() {
     let cases = vector_cases("content-cid-vector.json");
     let c = case(&cases, "hello-world");
     let value = ipld_from_json(&c["inputs"]["value"]).unwrap();
-    assert_eq!(
-        hex::encode(encode(&value).unwrap()),
-        text(&c["expected"]["cbor_hex"])
-    );
+    assert_eq!(hex::encode(encode(&value).unwrap()), text(&c["expected"]["cbor_hex"]));
     assert_eq!(content_id(&value).unwrap(), text(&c["expected"]["cid"]));
 }
 
@@ -58,13 +54,9 @@ fn signing_vectors() {
     let cases = vector_cases("signing-vector.json");
 
     let c = case(&cases, "signing");
-    let identity =
-        RecordIdentity::from_private_key_hex(text(&c["inputs"]["private_key_hex"])).unwrap();
+    let identity = RecordIdentity::from_private_key_hex(text(&c["inputs"]["private_key_hex"])).unwrap();
     let unsigned = unsigned_entry(&c["inputs"]["unsigned_entry"]);
-    assert_eq!(
-        identity.public_key_hex(),
-        text(&c["expected"]["public_key_hex"])
-    );
+    assert_eq!(identity.public_key_hex(), text(&c["expected"]["public_key_hex"]));
     assert_eq!(
         hex::encode(encode(&unsigned).unwrap()),
         text(&c["expected"]["unsigned_cbor_hex"])
@@ -75,16 +67,14 @@ fn signing_vectors() {
     );
 
     let c = case(&cases, "signed-entry");
-    let signed = identity
-        .sign(unsigned_entry(&c["inputs"]["unsigned_entry"]))
-        .unwrap();
+    let signed = identity.sign(unsigned_entry(&c["inputs"]["unsigned_entry"])).unwrap();
     let signed_bytes = encode(&signed).unwrap();
-    assert_eq!(
-        hex::encode(&signed_bytes),
-        text(&c["expected"]["signed_cbor_hex"])
-    );
+    assert_eq!(hex::encode(&signed_bytes), text(&c["expected"]["signed_cbor_hex"]));
     assert_eq!(signed.hash().unwrap(), text(&c["expected"]["entry_hash"]));
-    assert!(verify_entry(&signed).unwrap());
+    assert!(verify_entry(&signed));
+    let mut tampered = signed.clone();
+    tampered.sig = "00".to_owned();
+    assert!(!verify_entry(&tampered));
     let decoded: SignedEntry = decode_canonical(&signed_bytes).unwrap();
     assert_eq!(decoded, signed);
 
@@ -100,10 +90,7 @@ fn signing_vectors() {
         hex::encode(encode(&signed_child).unwrap()),
         text(&c["expected"]["signed_cbor_hex"])
     );
-    assert_eq!(
-        signed_child.hash().unwrap(),
-        text(&c["expected"]["entry_hash"])
-    );
+    assert_eq!(signed_child.hash().unwrap(), text(&c["expected"]["entry_hash"]));
 }
 
 #[test]
@@ -186,12 +173,7 @@ fn library_address_vectors() {
             "{}",
             c["name"]
         );
-        assert_eq!(
-            chain.address,
-            text(&c["expected"]["address"]),
-            "{}",
-            c["name"]
-        );
+        assert_eq!(chain.address, text(&c["expected"]["address"]), "{}", c["name"]);
     }
 }
 
@@ -206,14 +188,8 @@ fn heads_message_vector() {
         .map(|head| text(head).to_owned())
         .collect();
     let bytes = ReplicationMessage::heads(heads).to_json_bytes().unwrap();
-    assert_eq!(
-        String::from_utf8(bytes.clone()).unwrap(),
-        text(&c["expected"]["json"])
-    );
-    assert_eq!(
-        bytes.len() as u64,
-        c["expected"]["byte_length"].as_u64().unwrap()
-    );
+    assert_eq!(String::from_utf8(bytes.clone()).unwrap(), text(&c["expected"]["json"]));
+    assert_eq!(bytes.len() as u64, c["expected"]["byte_length"].as_u64().unwrap());
 }
 
 #[test]
@@ -243,8 +219,5 @@ fn unixfs_multi_block_vector() {
         text(&c["expected"]["root_block_hex"]),
         "root block"
     );
-    assert_eq!(
-        to_base58btc(&imported.root),
-        text(&c["expected"]["root_cid"])
-    );
+    assert_eq!(to_base58btc(&imported.root), text(&c["expected"]["root_cid"]));
 }

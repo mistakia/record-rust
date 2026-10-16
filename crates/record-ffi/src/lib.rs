@@ -13,14 +13,12 @@ pub enum RecordError {
 /// integer-valued number is a CBOR integer as in record-node.
 #[uniffi::export]
 pub fn content_id_of_json(json: String) -> Result<String, RecordError> {
-    let value: serde_json::Value =
-        serde_json::from_str(&json).map_err(|error| RecordError::Invalid {
-            message: error.to_string(),
-        })?;
-    let ipld =
-        record_core::dag_cbor::ipld_from_json(&value).map_err(|error| RecordError::Invalid {
-            message: error.to_string(),
-        })?;
+    let value: serde_json::Value = serde_json::from_str(&json).map_err(|error| RecordError::Invalid {
+        message: error.to_string(),
+    })?;
+    let ipld = record_core::dag_cbor::ipld_from_json(&value).map_err(|error| RecordError::Invalid {
+        message: error.to_string(),
+    })?;
     record_core::content_id::content_id(&ipld).map_err(|error| RecordError::Invalid {
         message: error.to_string(),
     })

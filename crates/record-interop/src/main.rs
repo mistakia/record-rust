@@ -6,6 +6,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use libp2p::Multiaddr;
 use record_core::content_id::{parse_base58btc, to_base58btc};
+use record_core::message::ReplicationMessage;
 use record_core::unixfs::import_file;
 use record_net::files::fetch_file;
 use record_net::gossip::strict_sign_message_id;
@@ -87,9 +88,7 @@ enum Command {
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
-        )
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
         .with_writer(std::io::stderr)
         .init();
     let cli = Cli::parse();
@@ -126,30 +125,31 @@ async fn run(cli: Cli) -> Result<String> {
         Command::PeerId => unreachable!(),
         Command::Connect { peer, library } => {
             let node = session.connect(&peer, timeout).await?;
-            let info = session
-                .identify_info(&node)
-                .cloned()
-                .context("identify info")?;
+            let info = session.identify_info(&node).cloned().context("identify info")?;
             let topic = session.join_peer_topic(&library, &node, timeout).await?;
-            let heads = session
-                .next_message(&topic, timeout)
-                .await
-                .context("heads message")?;
+            let heads = loop {
+                let message = session.next_message(&topic, timeout).await.context("heads message")?;
+                if message.source != Some(node) {
+                    continue;
+                }
+                match ReplicationMessage::from_json_bytes(&message.data) {
+                    Ok(ReplicationMessage::Heads { heads, .. }) => break heads,
+                    Err(error) => eprintln!("skipping a non-heads message: {error}"),
+                }
+            };
             eprintln!("local peer {}", session.local_peer_id());
             eprintln!("node agent {}", info.agent_version);
             eprintln!("node protocols {:?}", info.protocols);
-            eprintln!("heads message {}", String::from_utf8_lossy(&heads.data));
             Ok(format!(
-                "connected to {node} as {}, joined {library}, received heads",
-                session.local_peer_id()
+                "connected to {node} as {}, joined {library}, received {} heads",
+                session.local_peer_id(),
+                heads.len()
             ))
         }
         Command::Publish { peer, topic, data } => {
             let node = session.connect(&peer, timeout).await?;
             let topic_hash = session.subscribe(&topic)?;
-            session
-                .wait_for_topic_peer(&topic_hash, &node, timeout)
-                .await?;
+            session.wait_for_topic_peer(&topic_hash, &node, timeout).await?;
             // Let the mesh form before publishing so the node forwards to its own mesh.
             session.pump(Duration::from_secs(3)).await;
             let message_id = session.publish(&topic, data.into_bytes(), timeout).await?;
@@ -169,10 +169,7 @@ async fn run(cli: Cli) -> Result<String> {
                     break message;
                 }
             };
-            let source = message
-                .source
-                .map(|source| source.to_string())
-                .unwrap_or_default();
+            let source = message.source.map(|source| source.to_string()).unwrap_or_default();
             Ok(format!(
                 "received {:?} from {source} via {} with id {}",
                 String::from_utf8_lossy(&message.data),
@@ -191,8 +188,7 @@ async fn run(cli: Cli) -> Result<String> {
             let published_id = session.publish(&library, data.clone(), timeout).await?;
             let local = session.local_peer_id();
             // The sequence number of our own message is the tail of its StrictSign id.
-            let sequence_number =
-                u64::from_be_bytes(published_id[published_id.len() - 8..].try_into()?);
+            let sequence_number = u64::from_be_bytes(published_id[published_id.len() - 8..].try_into()?);
             let own = GossipMessage {
                 propagation_source: local,
                 source: Some(local),
@@ -201,14 +197,12 @@ async fn run(cli: Cli) -> Result<String> {
                 data,
                 message_id: published_id,
             };
-            let export = serde_json::json!({ "messages": [message_json("node", &received), message_json("rust", &own)] });
+            let export =
+                serde_json::json!({ "messages": [message_json("node", &received), message_json("rust", &own)] });
             std::fs::write(&out, serde_json::to_string_pretty(&export)?)?;
             for message in [&received, &own] {
                 let source = message.source.context("message has no source")?;
-                let expected = strict_sign_message_id(
-                    &source,
-                    message.sequence_number.context("no sequence number")?,
-                );
+                let expected = strict_sign_message_id(&source, message.sequence_number.context("no sequence number")?);
                 if expected.as_deref() != Some(message.message_id.as_slice()) {
                     bail!("message id from {source} is not the StrictSign id");
                 }
@@ -233,16 +227,18 @@ async fn run(cli: Cli) -> Result<String> {
             let report = replicate_index_only(&mut session, &node, &library, &options).await?;
             eprintln!("{report:#?}");
             if report.signature_failures > 0 {
-                bail!(
-                    "{} entries failed signature verification",
-                    report.signature_failures
-                );
+                bail!("{} entries failed signature verification", report.signature_failures);
             }
             Ok(format!(
-                "verified {} entries ({} PUT, {} DEL), fetched {} payloads, {} live keys, {} heads, in {:.1}s",
+                "verified {} entries ({} PUT, {} DEL){}, fetched {} payloads, {} live keys, {} heads, in {:.1}s",
                 report.entries_verified,
                 report.put_entries,
                 report.del_entries,
+                if report.stopped_at_entry_limit {
+                    ", stopped at the entry limit"
+                } else {
+                    ""
+                },
                 report.payloads_fetched,
                 report.live_keys,
                 report.heads.len(),
@@ -257,10 +253,7 @@ async fn run(cli: Cli) -> Result<String> {
             std::fs::write(&out, &bytes)?;
             let reimported = to_base58btc(&import_file(&bytes).root);
             if reimported != cid {
-                bail!(
-                    "fetched {} bytes re-import to {reimported}, not {cid}",
-                    bytes.len()
-                );
+                bail!("fetched {} bytes re-import to {reimported}, not {cid}", bytes.len());
             }
             Ok(format!(
                 "fetched {} bytes in {:.1}s; re-import yields {cid}",

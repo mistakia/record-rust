@@ -24,12 +24,7 @@ impl RecordIdentity {
 
     /// Compressed public key, 66 lowercase hex characters.
     pub fn public_key_hex(&self) -> String {
-        hex::encode(
-            self.signing_key
-                .verifying_key()
-                .to_encoded_point(true)
-                .as_bytes(),
-        )
+        hex::encode(self.signing_key.verifying_key().to_encoded_point(true).as_bytes())
     }
 
     pub fn signature_der_hex(&self, unsigned: &UnsignedEntry) -> Result<String> {
@@ -42,17 +37,27 @@ impl RecordIdentity {
 
     pub fn sign(&self, unsigned: UnsignedEntry) -> Result<SignedEntry> {
         let sig = self.signature_der_hex(&unsigned)?;
-        Ok(SignedEntry::from_unsigned(
-            unsigned,
-            self.public_key_hex(),
-            sig,
-        ))
+        Ok(SignedEntry::from_unsigned(unsigned, self.public_key_hex(), sig))
     }
 }
 
-/// Verify a signed entry against its own `key`. High-S signatures are
-/// accepted, as record-node accepts them.
-pub fn verify_entry(entry: &SignedEntry) -> Result<bool> {
+/// Verify a signed entry against its own `key`, as record-node does: the key
+/// must be 66 lowercase hex characters of a compressed point, high-S
+/// signatures are accepted, and any malformed key or signature is a failed
+/// verification rather than an error.
+pub fn verify_entry(entry: &SignedEntry) -> bool {
+    is_compressed_public_key_hex(&entry.key) && verify_signature(entry).unwrap_or(false)
+}
+
+pub fn is_compressed_public_key_hex(key: &str) -> bool {
+    key.len() == 66
+        && (key.starts_with("02") || key.starts_with("03"))
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn verify_signature(entry: &SignedEntry) -> Result<bool> {
     let verifying_key = VerifyingKey::from_sec1_bytes(&hex::decode(&entry.key)?)?;
     let signature = Signature::from_der(&hex::decode(&entry.sig)?)?;
     let signature = signature.normalize_s().unwrap_or(signature);

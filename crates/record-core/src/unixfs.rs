@@ -16,9 +16,7 @@ pub struct ImportedFile {
 pub fn import_file(bytes: &[u8]) -> ImportedFile {
     let mut adder = FileAdder::builder()
         .with_chunker(Chunker::Size(CHUNK_BYTES))
-        .with_collector(BalancedCollector::with_branching_factor(
-            MAX_CHILDREN_PER_NODE,
-        ))
+        .with_collector(BalancedCollector::with_branching_factor(MAX_CHILDREN_PER_NODE))
         .with_cid_version(Version::V1)
         .with_raw_leaves(true)
         .build();

@@ -20,4 +20,6 @@ Rust implementation of the Record protocol. It is at the interop-spike stage: pr
 ## Commands
 
 - `cargo test --workspace` — unit and vector tests.
-- `scripts/run-interop-node.sh` — start a throwaway record-node from the sibling `../record-node` checkout and seed it.
+- `scripts/run-interop-node.sh start --allow <peer a>,<peer b> [--relayed]` — start a throwaway record-node (behind a local relay with `--relayed`) from the sibling `../record-node` checkout, seed it, and write `node.json`.
+- `scripts/run-interop-suite.sh <node.json> <key dir>` — every live interop check, one PASS or FAIL line each. `record-interop --key-file <dir>/peer-a.key peer-id` prints a peer id to allowlist.
+- `scripts/build-xcframework.sh`, then `xcodebuild test -scheme RecordFFI -destination 'platform=iOS Simulator,name=<device>'` in `ios/RecordFFIPackage` — the Swift surface in the simulator.

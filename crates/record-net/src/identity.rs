@@ -8,8 +8,7 @@ use std::path::Path;
 pub fn load_or_create_peer_key(path: &Path) -> Result<Keypair> {
     if path.exists() {
         let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-        return Keypair::from_protobuf_encoding(&bytes)
-            .context("peer key file is not a libp2p protobuf key");
+        return Keypair::from_protobuf_encoding(&bytes).context("peer key file is not a libp2p protobuf key");
     }
     let keypair = Keypair::generate_ed25519();
     if let Some(parent) = path.parent() {
