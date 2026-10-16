@@ -62,8 +62,16 @@ limit_args=()
 replicate_line=$("$interop" "${peer_a[@]}" replicate --peer "$multiaddr" --library "$library" "${limit_args[@]}" 2>"$work_dir/last.err")
 echo "$replicate_line"
 [[ "$replicate_line" == PASS* ]] || { failures=$((failures + 1)); tail -5 "$work_dir/last.err" >&2; }
-# A complete walk must agree with the node's own live-key count and heads.
-if [ -z "$entry_limit" ] && [[ "$replicate_line" == PASS* ]] && curl -sf "$api/libraries" >/dev/null 2>&1; then
+# A walk the entry limit stopped must have verified exactly that many entries;
+# a complete walk must agree with the node's own live-key count and heads.
+if [[ "$replicate_line" == *"stopped at the entry limit"* ]]; then
+  if [[ "$replicate_line" == *"verified $entry_limit entries"* ]]; then
+    echo "PASS replicate-limit: stopped after exactly $entry_limit verified entries"
+  else
+    echo "FAIL replicate-limit: stopped at the limit without $entry_limit verified entries"
+    failures=$((failures + 1))
+  fi
+elif [[ "$replicate_line" == PASS* ]] && curl -sf "$api/libraries" >/dev/null 2>&1; then
   comparison=$(curl -sf "$api/libraries" | python3 -I -c '
 import json, re, sys
 library_address, line = sys.argv[1], sys.argv[2]
