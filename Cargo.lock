@@ -2969,6 +2969,7 @@ dependencies = [
  "bs58",
  "cid",
  "hex",
+ "ipld-core",
  "k256",
  "multihash",
  "rust-unixfs",
