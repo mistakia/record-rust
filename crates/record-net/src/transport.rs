@@ -10,7 +10,7 @@ use libp2p::core::transport::{Boxed, OrTransport};
 use libp2p::core::upgrade::Version;
 use libp2p::identity::Keypair;
 use libp2p::pnet::{PnetConfig, PreSharedKey};
-use libp2p::{noise, relay, tcp, yamux, PeerId, Transport};
+use libp2p::{noise, relay, tcp, PeerId, Transport};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -32,21 +32,9 @@ pub fn build_transport(
         .and_then(move |socket, _| PnetConfig::new(psk).handshake(socket))
         .upgrade(Version::V1Lazy)
         .authenticate(noise::Config::new(keypair)?)
-        .multiplex(yamux_config())
+        .multiplex(crate::yamux::Config::default())
         .timeout(Duration::from_secs(30))
         .map(|(peer_id, muxer), _| (peer_id, StreamMuxerBox::new(muxer)))
         .boxed();
     Ok(transport)
-}
-
-/// rust-yamux 0.13 grows a stream's receive window past 1 MiB on a high-RTT
-/// link but rejects any frame body over 1 MiB, and js-yamux sends each write
-/// as one frame as large as the window allows: a 1 MiB bitswap block then
-/// closes the whole connection with `FrameTooLarge`. libp2p-yamux exposes no
-/// window cap for 0.13, so this falls back to its fixed 256 KiB window.
-fn yamux_config() -> yamux::Config {
-    let mut config = yamux::Config::default();
-    #[allow(deprecated)]
-    config.set_receive_window_size(256 * 1024);
-    config
 }

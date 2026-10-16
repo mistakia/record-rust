@@ -8,3 +8,4 @@ pub mod identity;
 pub mod replication;
 pub mod session;
 pub mod transport;
+pub mod yamux;

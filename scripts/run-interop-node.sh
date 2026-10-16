@@ -2,12 +2,14 @@
 # Start a throwaway TypeScript record-node for interop checks, seed its own
 # library with two tracks, and write what the Rust peer needs to node.json.
 #
-#   run-interop-node.sh start --allow <peer id>[,<peer id>...] [--relayed] [--state-dir <dir>]
+#   run-interop-node.sh start --allow <peer id>[,<peer id>...] [--relayed [--relay-delay-ms <ms>]] [--state-dir <dir>]
 #   run-interop-node.sh stop [--state-dir <dir>]
 #
 # Public mode listens on loopback TCP. --relayed mirrors canonical: a public
 # relay node that grants reservations only to the target, and the target in
-# relayed mode behind it, reachable only through a circuit. Uses the sibling
+# relayed mode behind it, reachable only through a circuit. --relay-delay-ms
+# routes the target's relay leg through throttle-proxy.py with that one-way
+# delay, the high-RTT link canonical's VPS relay has. Uses the sibling
 # record-node checkout and the chirp fixture from the sibling record-docs.
 set -euo pipefail
 # Command substitutions such as $(seed_library) keep errexit.
@@ -22,19 +24,24 @@ target_api_port=4110
 target_p2p_port=4111
 relay_api_port=4120
 relay_p2p_port=4121
+relay_link_port=4122
 
 command=${1:-}
 shift || true
 allow=""
 relayed=false
+relay_delay_ms=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --allow) allow=$2; shift 2 ;;
     --relayed) relayed=true; shift ;;
+    --relay-delay-ms) relay_delay_ms=$2; shift 2 ;;
     --state-dir) state_dir=$2; shift 2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
+
+[ -z "$relay_delay_ms" ] || [ "$relayed" = true ] || { echo "--relay-delay-ms needs --relayed" >&2; exit 2; }
 
 # Stop a role's node and wait until it has exited, so its data dir and ports
 # are free before anything reuses them.
@@ -133,11 +140,13 @@ case "$command" in
   stop)
     stop_role target
     stop_role relay
+    stop_role relay-link
     ;;
   start)
     [ -n "$allow" ] || { echo "--allow <peer id> is required" >&2; exit 2; }
     stop_role target
     stop_role relay
+    stop_role relay-link
     rm -rf "$state_dir/target-data" "$state_dir/relay-data"
     mkdir -p "$state_dir"
     allow_json=$(python3 -I -c 'import json,sys; print(json.dumps([p for p in sys.argv[1].split(",") if p]))' "$allow")
@@ -163,8 +172,15 @@ case "$command" in
       start_role relay "$relay_api_port"
       relay_peer_id=$(settings_field "$relay_api_port" peer_id)
       relay_address="/ip4/127.0.0.1/tcp/$relay_p2p_port/p2p/$relay_peer_id"
+      target_relay_address=$relay_address
+      if [ -n "$relay_delay_ms" ]; then
+        nohup python3 -I "$script_dir/throttle-proxy.py" "$relay_link_port" "$relay_p2p_port" 1000000000 "$relay_delay_ms" \
+          </dev/null >"$state_dir/relay-link.log" 2>&1 &
+        echo $! >"$state_dir/relay-link.pid"
+        target_relay_address="/ip4/127.0.0.1/tcp/$relay_link_port/p2p/$relay_peer_id"
+      fi
       write_config target "$target_api_port" \
-        "{\"mode\":\"relayed\",\"relay_address\":\"$relay_address\",\"listen\":[],\"announce_addresses\":[],\"bootstrap\":[],\"mdns\":false,\"dht\":false,\"upnp\":false,\"mainline_rendezvous\":false,\"relay_server\":false,\"peer_allowlist\":$allow_json}"
+        "{\"mode\":\"relayed\",\"relay_address\":\"$target_relay_address\",\"listen\":[],\"announce_addresses\":[],\"bootstrap\":[],\"mdns\":false,\"dht\":false,\"upnp\":false,\"mainline_rendezvous\":false,\"relay_server\":false,\"peer_allowlist\":$allow_json}"
       start_role target "$target_api_port"
       reserved=false
       for _ in $(seq 1 60); do
@@ -188,7 +204,7 @@ json.dump({"api": "http://127.0.0.1:" + sys.argv[1] + "/api", "peer_id": sys.arg
     cat "$state_dir/node.json"
     ;;
   *)
-    echo "usage: $0 start --allow <peer id>[,...] [--relayed] [--state-dir <dir>] | stop [--state-dir <dir>]" >&2
+    echo "usage: $0 start --allow <peer id>[,...] [--relayed [--relay-delay-ms <ms>]] [--state-dir <dir>] | stop [--state-dir <dir>]" >&2
     exit 2
     ;;
 esac

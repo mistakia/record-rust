@@ -15,11 +15,12 @@ Rust implementation of the Record protocol. It is at the interop-spike stage: pr
 - libp2p is pinned to 0.56 because beetswap 0.5 links only against it. Do not bump libp2p without forking beetswap.
 - `core2` is patched to its upstream 0.4.0 commit in `Cargo.toml` because every published release is yanked and beetswap's `multihash-codetable` 0.1 needs it.
 - Vectors are read from record-docs `spec/fixtures/vectors/*.json` via `RECORD_DOCS_DIR`, defaulting to the sibling `../record-docs`. The spec is normative; never hand-copy expected bytes into this repo.
+- A rust-yamux stream window above 1 MiB breaks js peers: rust-yamux rejects frame bodies over 1 MiB, js-yamux sends one frame per write as large as the window allows, and rust-yamux 0.13 auto-tunes the window past 1 MiB on a high-RTT link. `crates/record-net/src/yamux.rs` wraps yamux 0.13 directly with a connection window that caps every stream at 1 MiB, because libp2p-yamux 0.47 exposes no such limit. Do not switch back to libp2p's yamux feature without that cap.
 - Model integer-valued protocol numbers as integers, never `f64` — a float changes the DAG-CBOR bytes and every content ID.
 
 ## Commands
 
 - `cargo test --workspace` — unit and vector tests.
-- `scripts/run-interop-node.sh start --allow <peer a>,<peer b> [--relayed]` — start a throwaway record-node (behind a local relay with `--relayed`) from the sibling `../record-node` checkout, seed it, and write `node.json`.
+- `scripts/run-interop-node.sh start --allow <peer a>,<peer b> [--relayed [--relay-delay-ms <ms>]]` — start a throwaway record-node (behind a local relay with `--relayed`) from the sibling `../record-node` checkout, seed it, and write `node.json`. `--relay-delay-ms 110` puts `scripts/throttle-proxy.py` on the relay leg, the high-RTT link that exercises the yamux window cap; the suite's `fetch-audio` then fails with any uncapped window.
 - `scripts/run-interop-suite.sh <node.json> <key dir>` — every live interop check, one PASS or FAIL line each. `record-interop --key-file <dir>/peer-a.key peer-id` prints a peer id to allowlist.
 - `scripts/build-xcframework.sh`, then `xcodebuild test -scheme RecordFFI -destination 'platform=iOS Simulator,name=<device>'` in `ios/RecordFFIPackage` — the Swift surface in the simulator.
