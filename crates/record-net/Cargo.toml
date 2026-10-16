@@ -11,11 +11,12 @@ record-core.workspace = true
 libp2p = { workspace = true, features = ["tokio", "tcp", "pnet", "noise", "yamux", "relay", "identify", "ping", "gossipsub", "macros", "ed25519", "dns"] }
 beetswap.workspace = true
 blockstore.workspace = true
-cid.workspace = true
-multihash.workspace = true
 multihash-codetable = { workspace = true, features = ["sha2", "sha3"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
+futures.workspace = true
+rust-unixfs.workspace = true
+hex.workspace = true
 tracing.workspace = true
