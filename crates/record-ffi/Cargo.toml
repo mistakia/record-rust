@@ -1,0 +1,18 @@
+[package]
+name = "record-ffi"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "UniFFI surface of Record for Swift"
+
+[lib]
+crate-type = ["lib", "staticlib"]
+name = "record_ffi"
+
+[dependencies]
+record-core.workspace = true
+uniffi = "0.32"
+
+[build-dependencies]
+uniffi = { version = "0.32", features = ["build"] }

@@ -1,0 +1,23 @@
+# CLAUDE.md
+
+Rust implementation of the Record protocol. It is at the interop-spike stage: proving that a rust-libp2p peer interoperates with the canonical TypeScript record-node and reproduces Record's bytes. The task is `user:task/record/spike-rust-record-node-interop.md`; the migration it gates is `user:task/record/migrate-record-to-rust-implementation.md`.
+
+## Layout
+
+- `crates/record-core` — DAG-CBOR models, content IDs (CIDv1 dag-cbor sha3-512, base58btc), signing (secp256k1 over `sha256(sha256(cbor))`, low-S DER), library addresses, the unixfs-v1-2025 profile.
+- `crates/record-net` — libp2p transport (TCP, pnet, noise, yamux, relay client with pnet inside circuits), gossipsub with js-matching message ids, heads exchange, beetswap, index_only replication.
+- `crates/record-ffi` — UniFFI surface for Swift; `scripts/build-xcframework.sh` builds the XCFramework.
+- `crates/record-interop` — spike-only CLI against a running record-node. Retired at the light-node phase; do not build product features on it.
+- `scripts/` — test-node launcher, message-id cross-check, XCFramework build.
+
+## Constraints
+
+- libp2p is pinned to 0.56 because beetswap 0.5 links only against it. Do not bump libp2p without forking beetswap.
+- `core2` is patched to its upstream 0.4.0 commit in `Cargo.toml` because every published release is yanked and beetswap's `multihash-codetable` 0.1 needs it.
+- Vectors are read from record-docs `spec/fixtures/vectors/*.json` via `RECORD_DOCS_DIR`, defaulting to the sibling `../record-docs`. The spec is normative; never hand-copy expected bytes into this repo.
+- Model integer-valued protocol numbers as integers, never `f64` — a float changes the DAG-CBOR bytes and every content ID.
+
+## Commands
+
+- `cargo test --workspace` — unit and vector tests.
+- `scripts/run-interop-node.sh` — start a throwaway record-node from the sibling `../record-node` checkout and seed it.

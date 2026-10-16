@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = ["crates/record-core", "crates/record-net", "crates/record-ffi", "crates/record-interop"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.91"
+license = "MIT"
+
+[workspace.dependencies]
+record-core = { path = "crates/record-core" }
+record-net = { path = "crates/record-net" }
+# libp2p stays on 0.56 because beetswap 0.5 links only against it (libp2p-swarm 0.47).
+libp2p = { version = "0.56", default-features = false }
+beetswap = "0.5"
+blockstore = "0.8"
+cid = "0.11"
+multihash = "0.19"
+multihash-codetable = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+serde_json = "1"
+serde_ipld_dagcbor = "0.7"
+k256 = { version = "0.13", features = ["ecdsa", "sha256"] }
+sha2 = "0.10"
+sha3 = "0.10"
+bs58 = "0.5"
+hex = "0.4"
+rust-unixfs = "0.6"
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Every published core2 release is yanked, and multihash-codetable 0.1 (pulled in by
+# beetswap 0.5) still requires core2 0.4. Pin the upstream source at its 0.4.0 commit.
+[patch.crates-io]
+core2 = { git = "https://github.com/technocreatives/core2", rev = "545e84bcb0f235b12e21351e0c69767958efe2a7" }

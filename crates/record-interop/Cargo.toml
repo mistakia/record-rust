@@ -1,0 +1,15 @@
+[package]
+name = "record-interop"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Spike-only CLI that exercises interop against a TypeScript record-node; retired at the light-node phase"
+publish = false
+
+[dependencies]
+record-core.workspace = true
+record-net.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing-subscriber.workspace = true

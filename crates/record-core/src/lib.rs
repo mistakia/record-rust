@@ -1,0 +1,1 @@
+//! Record protocol encoding.

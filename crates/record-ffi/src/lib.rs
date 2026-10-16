@@ -1,0 +1,1 @@
+//! UniFFI surface of Record.

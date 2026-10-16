@@ -1,0 +1,4 @@
+target/
+/ios/build/
+/ios/*.xcframework
+.DS_Store
