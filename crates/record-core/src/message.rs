@@ -20,13 +20,19 @@ pub enum ReplicationMessage {
 impl ReplicationMessage {
     pub fn heads(mut heads: Vec<String>) -> Self {
         heads.sort();
-        Self::Heads { heads, incomplete: None }
+        Self::Heads {
+            heads,
+            incomplete: None,
+        }
     }
 
     pub fn to_json_bytes(&self) -> Result<Vec<u8>> {
         let bytes = serde_json::to_vec(self)?;
         if bytes.len() > MAX_MESSAGE_BYTES {
-            bail!("replication message is {} bytes, over the {MAX_MESSAGE_BYTES}-byte bound", bytes.len());
+            bail!(
+                "replication message is {} bytes, over the {MAX_MESSAGE_BYTES}-byte bound",
+                bytes.len()
+            );
         }
         Ok(bytes)
     }

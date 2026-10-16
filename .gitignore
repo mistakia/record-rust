@@ -1,4 +1,7 @@
 target/
 /ios/build/
 /ios/*.xcframework
+/ios/RecordFFIPackage/.build/
+/ios/RecordFFIPackage/.swiftpm/
+/ios/RecordFFIPackage/Sources/RecordFFI/record_ffi.swift
 .DS_Store

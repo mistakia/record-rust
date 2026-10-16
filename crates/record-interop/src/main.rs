@@ -87,7 +87,9 @@ enum Command {
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+        )
         .with_writer(std::io::stderr)
         .init();
     let cli = Cli::parse();
@@ -124,24 +126,39 @@ async fn run(cli: Cli) -> Result<String> {
         Command::PeerId => unreachable!(),
         Command::Connect { peer, library } => {
             let node = session.connect(&peer, timeout).await?;
-            let info = session.identify_info(&node).cloned().context("identify info")?;
+            let info = session
+                .identify_info(&node)
+                .cloned()
+                .context("identify info")?;
             let topic = session.join_peer_topic(&library, &node, timeout).await?;
-            let heads = session.next_message(&topic, timeout).await.context("heads message")?;
+            let heads = session
+                .next_message(&topic, timeout)
+                .await
+                .context("heads message")?;
             eprintln!("local peer {}", session.local_peer_id());
             eprintln!("node agent {}", info.agent_version);
             eprintln!("node protocols {:?}", info.protocols);
             eprintln!("heads message {}", String::from_utf8_lossy(&heads.data));
-            Ok(format!("connected to {node} as {}, joined {library}, received heads", session.local_peer_id()))
+            Ok(format!(
+                "connected to {node} as {}, joined {library}, received heads",
+                session.local_peer_id()
+            ))
         }
         Command::Publish { peer, topic, data } => {
             let node = session.connect(&peer, timeout).await?;
             let topic_hash = session.subscribe(&topic)?;
-            session.wait_for_topic_peer(&topic_hash, &node, timeout).await?;
+            session
+                .wait_for_topic_peer(&topic_hash, &node, timeout)
+                .await?;
             // Let the mesh form before publishing so the node forwards to its own mesh.
             session.pump(Duration::from_secs(3)).await;
             let message_id = session.publish(&topic, data.into_bytes(), timeout).await?;
             session.pump(Duration::from_secs(3)).await;
-            Ok(format!("published message {} from {}", hex::encode(message_id), session.local_peer_id()))
+            Ok(format!(
+                "published message {} from {}",
+                hex::encode(message_id),
+                session.local_peer_id()
+            ))
         }
         Command::Listen { peer, topic } => {
             let node = session.connect(&peer, timeout).await?;
@@ -152,7 +169,10 @@ async fn run(cli: Cli) -> Result<String> {
                     break message;
                 }
             };
-            let source = message.source.map(|source| source.to_string()).unwrap_or_default();
+            let source = message
+                .source
+                .map(|source| source.to_string())
+                .unwrap_or_default();
             Ok(format!(
                 "received {:?} from {source} via {} with id {}",
                 String::from_utf8_lossy(&message.data),
@@ -163,12 +183,16 @@ async fn run(cli: Cli) -> Result<String> {
         Command::ExportMessage { peer, library, out } => {
             let node = session.connect(&peer, timeout).await?;
             let topic = session.join_peer_topic(&library, &node, timeout).await?;
-            let received = session.next_message(&topic, timeout).await.context("message from the node")?;
+            let received = session
+                .next_message(&topic, timeout)
+                .await
+                .context("message from the node")?;
             let data = br#"{"type":"heads","heads":[]}"#.to_vec();
             let published_id = session.publish(&library, data.clone(), timeout).await?;
             let local = session.local_peer_id();
             // The sequence number of our own message is the tail of its StrictSign id.
-            let sequence_number = u64::from_be_bytes(published_id[published_id.len() - 8..].try_into()?);
+            let sequence_number =
+                u64::from_be_bytes(published_id[published_id.len() - 8..].try_into()?);
             let own = GossipMessage {
                 propagation_source: local,
                 source: Some(local),
@@ -181,21 +205,38 @@ async fn run(cli: Cli) -> Result<String> {
             std::fs::write(&out, serde_json::to_string_pretty(&export)?)?;
             for message in [&received, &own] {
                 let source = message.source.context("message has no source")?;
-                let expected = strict_sign_message_id(&source, message.sequence_number.context("no sequence number")?);
+                let expected = strict_sign_message_id(
+                    &source,
+                    message.sequence_number.context("no sequence number")?,
+                );
                 if expected.as_deref() != Some(message.message_id.as_slice()) {
                     bail!("message id from {source} is not the StrictSign id");
                 }
             }
-            Ok(format!("wrote {} with the node's and this peer's message ids", out.display()))
+            Ok(format!(
+                "wrote {} with the node's and this peer's message ids",
+                out.display()
+            ))
         }
-        Command::Replicate { peer, library, entry_limit } => {
+        Command::Replicate {
+            peer,
+            library,
+            entry_limit,
+        } => {
             let node = session.connect(&peer, timeout).await?;
-            let options = ReplicationOptions { entry_limit, heads_timeout: timeout, fetch_timeout: timeout };
+            let options = ReplicationOptions {
+                entry_limit,
+                heads_timeout: timeout,
+                fetch_timeout: timeout,
+            };
             let started = std::time::Instant::now();
             let report = replicate_index_only(&mut session, &node, &library, &options).await?;
             eprintln!("{report:#?}");
             if report.signature_failures > 0 {
-                bail!("{} entries failed signature verification", report.signature_failures);
+                bail!(
+                    "{} entries failed signature verification",
+                    report.signature_failures
+                );
             }
             Ok(format!(
                 "verified {} entries ({} PUT, {} DEL), fetched {} payloads, {} live keys, {} heads, in {:.1}s",
@@ -216,9 +257,16 @@ async fn run(cli: Cli) -> Result<String> {
             std::fs::write(&out, &bytes)?;
             let reimported = to_base58btc(&import_file(&bytes).root);
             if reimported != cid {
-                bail!("fetched {} bytes re-import to {reimported}, not {cid}", bytes.len());
+                bail!(
+                    "fetched {} bytes re-import to {reimported}, not {cid}",
+                    bytes.len()
+                );
             }
-            Ok(format!("fetched {} bytes in {:.1}s; re-import yields {cid}", bytes.len(), started.elapsed().as_secs_f64()))
+            Ok(format!(
+                "fetched {} bytes in {:.1}s; re-import yields {cid}",
+                bytes.len(),
+                started.elapsed().as_secs_f64()
+            ))
         }
     }
 }

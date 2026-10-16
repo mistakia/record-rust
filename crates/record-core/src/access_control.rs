@@ -46,11 +46,19 @@ pub struct AccessControlChain {
 }
 
 /// Derive the chain and address for a single-key library (§3.6.1).
-pub fn derive_library(public_key_hex: &str, library_type: &str, discriminator: &str) -> Result<AccessControlChain> {
-    let write_list = WriteList { write: vec![public_key_hex.to_owned()] };
+pub fn derive_library(
+    public_key_hex: &str,
+    library_type: &str,
+    discriminator: &str,
+) -> Result<AccessControlChain> {
+    let write_list = WriteList {
+        write: vec![public_key_hex.to_owned()],
+    };
     let write_list_cid = content_id(&write_list)?;
     let wrapper = AccessControllerWrapper {
-        params: AccessControllerParams { address: write_list_cid.clone() },
+        params: AccessControllerParams {
+            address: write_list_cid.clone(),
+        },
         controller_type: STATIC_ACCESS_CONTROLLER.to_owned(),
     };
     let wrapper_cid = content_id(&wrapper)?;
@@ -61,7 +69,15 @@ pub fn derive_library(public_key_hex: &str, library_type: &str, discriminator: &
     };
     let manifest_cid = content_id(&manifest)?;
     let address = format!("/record/{manifest_cid}/{discriminator}");
-    Ok(AccessControlChain { write_list, wrapper, manifest, write_list_cid, wrapper_cid, manifest_cid, address })
+    Ok(AccessControlChain {
+        write_list,
+        wrapper,
+        manifest,
+        write_list_cid,
+        wrapper_cid,
+        manifest_cid,
+        address,
+    })
 }
 
 /// Split a library address into its manifest content ID and name.

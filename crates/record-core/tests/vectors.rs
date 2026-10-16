@@ -18,13 +18,17 @@ fn vector_cases(file_name: &str) -> Vec<Value> {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../record-docs"));
     let path = docs.join("spec/fixtures/vectors").join(file_name);
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
     let file: Value = serde_json::from_str(&text).unwrap();
     file["cases"].as_array().unwrap().clone()
 }
 
 fn case<'a>(cases: &'a [Value], name: &str) -> &'a Value {
-    cases.iter().find(|c| c["name"] == name).unwrap_or_else(|| panic!("no case {name}"))
+    cases
+        .iter()
+        .find(|c| c["name"] == name)
+        .unwrap_or_else(|| panic!("no case {name}"))
 }
 
 fn text(value: &Value) -> &str {
@@ -42,7 +46,10 @@ fn content_cid_vector() {
     let cases = vector_cases("content-cid-vector.json");
     let c = case(&cases, "hello-world");
     let value = ipld_from_json(&c["inputs"]["value"]).unwrap();
-    assert_eq!(hex::encode(encode(&value).unwrap()), text(&c["expected"]["cbor_hex"]));
+    assert_eq!(
+        hex::encode(encode(&value).unwrap()),
+        text(&c["expected"]["cbor_hex"])
+    );
     assert_eq!(content_id(&value).unwrap(), text(&c["expected"]["cid"]));
 }
 
@@ -51,16 +58,31 @@ fn signing_vectors() {
     let cases = vector_cases("signing-vector.json");
 
     let c = case(&cases, "signing");
-    let identity = RecordIdentity::from_private_key_hex(text(&c["inputs"]["private_key_hex"])).unwrap();
+    let identity =
+        RecordIdentity::from_private_key_hex(text(&c["inputs"]["private_key_hex"])).unwrap();
     let unsigned = unsigned_entry(&c["inputs"]["unsigned_entry"]);
-    assert_eq!(identity.public_key_hex(), text(&c["expected"]["public_key_hex"]));
-    assert_eq!(hex::encode(encode(&unsigned).unwrap()), text(&c["expected"]["unsigned_cbor_hex"]));
-    assert_eq!(identity.signature_der_hex(&unsigned).unwrap(), text(&c["expected"]["signature_der_hex"]));
+    assert_eq!(
+        identity.public_key_hex(),
+        text(&c["expected"]["public_key_hex"])
+    );
+    assert_eq!(
+        hex::encode(encode(&unsigned).unwrap()),
+        text(&c["expected"]["unsigned_cbor_hex"])
+    );
+    assert_eq!(
+        identity.signature_der_hex(&unsigned).unwrap(),
+        text(&c["expected"]["signature_der_hex"])
+    );
 
     let c = case(&cases, "signed-entry");
-    let signed = identity.sign(unsigned_entry(&c["inputs"]["unsigned_entry"])).unwrap();
+    let signed = identity
+        .sign(unsigned_entry(&c["inputs"]["unsigned_entry"]))
+        .unwrap();
     let signed_bytes = encode(&signed).unwrap();
-    assert_eq!(hex::encode(&signed_bytes), text(&c["expected"]["signed_cbor_hex"]));
+    assert_eq!(
+        hex::encode(&signed_bytes),
+        text(&c["expected"]["signed_cbor_hex"])
+    );
     assert_eq!(signed.hash().unwrap(), text(&c["expected"]["entry_hash"]));
     assert!(verify_entry(&signed).unwrap());
     let decoded: SignedEntry = decode_canonical(&signed_bytes).unwrap();
@@ -68,11 +90,20 @@ fn signing_vectors() {
 
     let c = case(&cases, "child-entry");
     let child = unsigned_entry(&c["inputs"]["unsigned_entry"]);
-    assert_eq!(hex::encode(encode(&child).unwrap()), text(&c["expected"]["unsigned_cbor_hex"]));
+    assert_eq!(
+        hex::encode(encode(&child).unwrap()),
+        text(&c["expected"]["unsigned_cbor_hex"])
+    );
     let signed_child = identity.sign(child).unwrap();
     assert_eq!(signed_child.sig, text(&c["expected"]["signature_der_hex"]));
-    assert_eq!(hex::encode(encode(&signed_child).unwrap()), text(&c["expected"]["signed_cbor_hex"]));
-    assert_eq!(signed_child.hash().unwrap(), text(&c["expected"]["entry_hash"]));
+    assert_eq!(
+        hex::encode(encode(&signed_child).unwrap()),
+        text(&c["expected"]["signed_cbor_hex"])
+    );
+    assert_eq!(
+        signed_child.hash().unwrap(),
+        text(&c["expected"]["entry_hash"])
+    );
 }
 
 #[test]
@@ -80,10 +111,17 @@ fn envelope_vectors() {
     for c in vector_cases("envelope-vector.json") {
         let inputs = &c["inputs"];
         let payload = ipld_from_json(&inputs["payload"]).unwrap();
-        assert_eq!(hex::encode(encode(&payload).unwrap()), text(&c["expected"]["payload_cbor_hex"]), "{}", c["name"]);
+        assert_eq!(
+            hex::encode(encode(&payload).unwrap()),
+            text(&c["expected"]["payload_cbor_hex"]),
+            "{}",
+            c["name"]
+        );
         let content = content_id(&payload).unwrap();
         assert_eq!(content, text(&c["expected"]["content_cid"]));
-        let tags = inputs["extras"]["tags"].as_array().map(|tags| tags.iter().map(|tag| text(tag).to_owned()).collect());
+        let tags = inputs["extras"]["tags"]
+            .as_array()
+            .map(|tags| tags.iter().map(|tag| text(tag).to_owned()).collect());
         let envelope = Envelope {
             id: envelope_id(text(&inputs["id_source"])),
             timestamp: inputs["timestamp"].as_u64().unwrap(),
@@ -93,7 +131,12 @@ fn envelope_vectors() {
             tags,
         };
         assert_eq!(envelope.id, text(&c["expected"]["envelope_id"]));
-        assert_eq!(hex::encode(encode(&envelope).unwrap()), text(&c["expected"]["envelope_cbor_hex"]), "{}", c["name"]);
+        assert_eq!(
+            hex::encode(encode(&envelope).unwrap()),
+            text(&c["expected"]["envelope_cbor_hex"]),
+            "{}",
+            c["name"]
+        );
     }
 }
 
@@ -102,11 +145,25 @@ fn access_control_chain_vector() {
     let cases = vector_cases("ac-chain-vector.json");
     let c = case(&cases, "library");
     let inputs = &c["inputs"];
-    let chain = derive_library(text(&inputs["public_key_hex"]), text(&inputs["library_type"]), text(&inputs["name"])).unwrap();
+    let chain = derive_library(
+        text(&inputs["public_key_hex"]),
+        text(&inputs["library_type"]),
+        text(&inputs["name"]),
+    )
+    .unwrap();
     let expected = &c["expected"];
-    assert_eq!(hex::encode(encode(&chain.write_list).unwrap()), text(&expected["write_list_cbor_hex"]));
-    assert_eq!(hex::encode(encode(&chain.wrapper).unwrap()), text(&expected["wrapper_cbor_hex"]));
-    assert_eq!(hex::encode(encode(&chain.manifest).unwrap()), text(&expected["manifest_cbor_hex"]));
+    assert_eq!(
+        hex::encode(encode(&chain.write_list).unwrap()),
+        text(&expected["write_list_cbor_hex"])
+    );
+    assert_eq!(
+        hex::encode(encode(&chain.wrapper).unwrap()),
+        text(&expected["wrapper_cbor_hex"])
+    );
+    assert_eq!(
+        hex::encode(encode(&chain.manifest).unwrap()),
+        text(&expected["manifest_cbor_hex"])
+    );
     assert_eq!(chain.write_list_cid, text(&expected["write_list_cid"]));
     assert_eq!(chain.wrapper_cid, text(&expected["wrapper_cid"]));
     assert_eq!(chain.manifest_cid, text(&expected["manifest_cid"]));
@@ -117,10 +174,24 @@ fn access_control_chain_vector() {
 fn library_address_vectors() {
     for c in vector_cases("library-address-vector.json") {
         let inputs = &c["inputs"];
-        let chain =
-            derive_library(text(&inputs["public_key_hex"]), text(&inputs["library_type"]), text(&inputs["discriminator"])).unwrap();
-        assert_eq!(chain.manifest_cid, text(&c["expected"]["manifest_cid"]), "{}", c["name"]);
-        assert_eq!(chain.address, text(&c["expected"]["address"]), "{}", c["name"]);
+        let chain = derive_library(
+            text(&inputs["public_key_hex"]),
+            text(&inputs["library_type"]),
+            text(&inputs["discriminator"]),
+        )
+        .unwrap();
+        assert_eq!(
+            chain.manifest_cid,
+            text(&c["expected"]["manifest_cid"]),
+            "{}",
+            c["name"]
+        );
+        assert_eq!(
+            chain.address,
+            text(&c["expected"]["address"]),
+            "{}",
+            c["name"]
+        );
     }
 }
 
@@ -128,10 +199,21 @@ fn library_address_vectors() {
 fn heads_message_vector() {
     let cases = vector_cases("network-message-vector.json");
     let c = case(&cases, "heads");
-    let heads = c["inputs"]["message"]["heads"].as_array().unwrap().iter().map(|head| text(head).to_owned()).collect();
+    let heads = c["inputs"]["message"]["heads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|head| text(head).to_owned())
+        .collect();
     let bytes = ReplicationMessage::heads(heads).to_json_bytes().unwrap();
-    assert_eq!(String::from_utf8(bytes.clone()).unwrap(), text(&c["expected"]["json"]));
-    assert_eq!(bytes.len() as u64, c["expected"]["byte_length"].as_u64().unwrap());
+    assert_eq!(
+        String::from_utf8(bytes.clone()).unwrap(),
+        text(&c["expected"]["json"])
+    );
+    assert_eq!(
+        bytes.len() as u64,
+        c["expected"]["byte_length"].as_u64().unwrap()
+    );
 }
 
 #[test]
@@ -142,10 +224,27 @@ fn unixfs_multi_block_vector() {
     let modulus = c["inputs"]["byte_modulus"].as_u64().unwrap() as usize;
     let input: Vec<u8> = (0..length).map(|i| (i % modulus) as u8).collect();
     let imported = import_file(&input);
-    let leaves: Vec<String> = imported.blocks.iter().filter(|(cid, _)| cid.codec() == 0x55).map(|(cid, _)| to_base58btc(cid)).collect();
-    let expected_leaves: Vec<String> = c["expected"]["leaf_cids"].as_array().unwrap().iter().map(|leaf| text(leaf).to_owned()).collect();
+    let leaves: Vec<String> = imported
+        .blocks
+        .iter()
+        .filter(|(cid, _)| cid.codec() == 0x55)
+        .map(|(cid, _)| to_base58btc(cid))
+        .collect();
+    let expected_leaves: Vec<String> = c["expected"]["leaf_cids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|leaf| text(leaf).to_owned())
+        .collect();
     assert_eq!(leaves, expected_leaves, "leaf CIDs");
     let root_block = &imported.blocks.last().unwrap().1;
-    assert_eq!(hex::encode(root_block), text(&c["expected"]["root_block_hex"]), "root block");
-    assert_eq!(to_base58btc(&imported.root), text(&c["expected"]["root_cid"]));
+    assert_eq!(
+        hex::encode(root_block),
+        text(&c["expected"]["root_block_hex"]),
+        "root block"
+    );
+    assert_eq!(
+        to_base58btc(&imported.root),
+        text(&c["expected"]["root_cid"])
+    );
 }

@@ -17,12 +17,19 @@ pub struct RecordIdentity {
 impl RecordIdentity {
     pub fn from_private_key_hex(private_key_hex: &str) -> Result<Self> {
         let bytes = hex::decode(private_key_hex.trim()).context("private key is not hex")?;
-        Ok(Self { signing_key: SigningKey::from_slice(&bytes)? })
+        Ok(Self {
+            signing_key: SigningKey::from_slice(&bytes)?,
+        })
     }
 
     /// Compressed public key, 66 lowercase hex characters.
     pub fn public_key_hex(&self) -> String {
-        hex::encode(self.signing_key.verifying_key().to_encoded_point(true).as_bytes())
+        hex::encode(
+            self.signing_key
+                .verifying_key()
+                .to_encoded_point(true)
+                .as_bytes(),
+        )
     }
 
     pub fn signature_der_hex(&self, unsigned: &UnsignedEntry) -> Result<String> {
@@ -35,7 +42,11 @@ impl RecordIdentity {
 
     pub fn sign(&self, unsigned: UnsignedEntry) -> Result<SignedEntry> {
         let sig = self.signature_der_hex(&unsigned)?;
-        Ok(SignedEntry::from_unsigned(unsigned, self.public_key_hex(), sig))
+        Ok(SignedEntry::from_unsigned(
+            unsigned,
+            self.public_key_hex(),
+            sig,
+        ))
     }
 }
 

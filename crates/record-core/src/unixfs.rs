@@ -16,7 +16,9 @@ pub struct ImportedFile {
 pub fn import_file(bytes: &[u8]) -> ImportedFile {
     let mut adder = FileAdder::builder()
         .with_chunker(Chunker::Size(CHUNK_BYTES))
-        .with_collector(BalancedCollector::with_branching_factor(MAX_CHILDREN_PER_NODE))
+        .with_collector(BalancedCollector::with_branching_factor(
+            MAX_CHILDREN_PER_NODE,
+        ))
         .with_cid_version(Version::V1)
         .with_raw_leaves(true)
         .build();
@@ -28,6 +30,9 @@ pub fn import_file(bytes: &[u8]) -> ImportedFile {
         offset += consumed;
     }
     blocks.extend(adder.finish());
-    let root = blocks.last().map(|(cid, _)| *cid).expect("an import yields at least one block");
+    let root = blocks
+        .last()
+        .map(|(cid, _)| *cid)
+        .expect("an import yields at least one block");
     ImportedFile { root, blocks }
 }

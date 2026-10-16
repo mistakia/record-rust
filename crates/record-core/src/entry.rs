@@ -38,8 +38,24 @@ pub struct SignedEntry {
 
 impl SignedEntry {
     pub fn from_unsigned(unsigned: UnsignedEntry, key: String, sig: String) -> Self {
-        let UnsignedEntry { id, payload, next, refs, v, clock } = unsigned;
-        Self { id, payload, next, refs, v, clock, key, sig }
+        let UnsignedEntry {
+            id,
+            payload,
+            next,
+            refs,
+            v,
+            clock,
+        } = unsigned;
+        Self {
+            id,
+            payload,
+            next,
+            refs,
+            v,
+            clock,
+            key,
+            sig,
+        }
     }
 
     pub fn unsigned(&self) -> UnsignedEntry {

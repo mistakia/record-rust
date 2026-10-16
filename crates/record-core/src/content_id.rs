@@ -27,13 +27,17 @@ pub fn parse_base58btc(text: &str) -> Result<Cid> {
     let Some(encoded) = text.strip_prefix('z') else {
         bail!("content ID {text} is not base58btc");
     };
-    let bytes = bs58::decode(encoded).into_vec().context("invalid base58btc")?;
+    let bytes = bs58::decode(encoded)
+        .into_vec()
+        .context("invalid base58btc")?;
     Ok(Cid::try_from(bytes.as_slice())?)
 }
 
 /// The content ID string of a protocol object.
 pub fn content_id<T: Serialize>(value: &T) -> Result<String> {
-    Ok(to_base58btc(&cid_of_dag_cbor_bytes(&crate::dag_cbor::encode(value)?)))
+    Ok(to_base58btc(&cid_of_dag_cbor_bytes(
+        &crate::dag_cbor::encode(value)?,
+    )))
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {

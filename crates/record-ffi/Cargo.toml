@@ -7,12 +7,15 @@ license.workspace = true
 description = "UniFFI surface of Record for Swift"
 
 [lib]
-crate-type = ["lib", "staticlib"]
+crate-type = ["lib", "staticlib", "cdylib"]
 name = "record_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
 record-core.workspace = true
-uniffi = "0.32"
-
-[build-dependencies]
-uniffi = { version = "0.32", features = ["build"] }
+serde_json.workspace = true
+thiserror = "2"
+uniffi = { version = "0.32", features = ["cli"] }
