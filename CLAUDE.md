@@ -23,4 +23,4 @@ Rust implementation of the Record protocol. It is at the interop-spike stage: pr
 - `cargo test --workspace` — unit and vector tests.
 - `scripts/run-interop-node.sh start --allow <peer a>,<peer b> [--relayed [--relay-delay-ms <ms>]]` — start a throwaway record-node (behind a local relay with `--relayed`) from the sibling `../record-node` checkout, seed it, and write `node.json`. `--relay-delay-ms 110` puts `scripts/throttle-proxy.py` on the relay leg, the high-RTT link that exercises the yamux window cap; the suite's `fetch-audio` then fails with any uncapped window.
 - `scripts/run-interop-suite.sh <node.json> <key dir>` — every live interop check, one PASS or FAIL line each. `record-interop --key-file <dir>/peer-a.key peer-id` prints a peer id to allowlist.
-- `scripts/build-xcframework.sh`, then `xcodebuild test -scheme RecordFFI -destination 'platform=iOS Simulator,name=<device>'` in `ios/RecordFFIPackage` — the Swift surface in the simulator.
+- `scripts/build-xcframework.sh`, then `taskpolicy -c utility xcodebuild test -scheme RecordFFI -destination 'platform=iOS Simulator,name=<device>'` in `ios/RecordFFIPackage` — the Swift surface in the simulator.
