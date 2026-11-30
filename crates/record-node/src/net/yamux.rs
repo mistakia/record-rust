@@ -1,4 +1,4 @@
-//! yamux 0.13 as a libp2p stream muxer, with each stream's receive window
+//! yamux 0.14 as a libp2p stream muxer, with each stream's receive window
 //! capped at the 1 MiB frame-body limit rust-yamux enforces on receive.
 //!
 //! rust-yamux auto-tunes a stream's receive window toward the link's
@@ -8,8 +8,8 @@
 //! closes the whole connection with `FrameTooLarge`. A stream's window can grow
 //! only by what the connection limit leaves above `max_num_streams * 256 KiB`,
 //! shared by every stream on the connection, so a 768 KiB margin holds every
-//! stream at or below 1 MiB. libp2p-yamux 0.47 exposes no connection limit for
-//! 0.13, which is why this adapter replaces it.
+//! stream at or below 1 MiB. libp2p-yamux 0.48 exposes no connection limit,
+//! which is why this adapter replaces it.
 
 use futures::prelude::*;
 use futures::ready;

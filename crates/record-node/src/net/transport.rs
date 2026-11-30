@@ -14,9 +14,11 @@ use libp2p::{noise, relay, tcp, PeerId, Transport};
 use std::str::FromStr;
 use std::time::Duration;
 
-/// The Record swarm key, compiled into record-node (`src/adapter/libp2p/node.ts`).
+/// The Record swarm key (spec §5.5.1). The first line names the key-file
+/// format; the 32 key bytes are the network and change with every major
+/// protocol version.
 pub const RECORD_SWARM_KEY: &str =
-    "/key/swarm/psk/1.0.0/\n/base16/\ncbad12031badbcad2a3cd5a373633fa725a7874de942d451227a9e909733454a";
+    "/key/swarm/psk/1.0.0/\n/base16/\n759610a71c3687e6644664f722dbc6d83c6c0651266f4b2f4c91beecbfb61a55";
 
 pub fn record_swarm_key() -> PreSharedKey {
     PreSharedKey::from_str(RECORD_SWARM_KEY).expect("the compiled swarm key parses")

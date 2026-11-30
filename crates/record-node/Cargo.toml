@@ -17,7 +17,7 @@ ingest = ["dep:reqwest", "dep:tempfile"]
 
 [dependencies]
 record-core.workspace = true
-libp2p = { workspace = true, features = ["tokio", "tcp", "pnet", "noise", "relay", "identify", "ping", "gossipsub", "macros", "ed25519", "dns"] }
+libp2p = { workspace = true, features = ["tokio", "tcp", "dns", "noise", "pnet", "relay", "identify", "ping", "gossipsub", "kad", "mdns", "autonat", "dcutr", "upnp", "macros", "ed25519"] }
 beetswap.workspace = true
 blockstore.workspace = true
 multihash-codetable = { workspace = true, features = ["sha2", "sha3"] }

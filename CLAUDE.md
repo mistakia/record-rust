@@ -11,9 +11,9 @@ Rust implementation of the Record protocol, being built to parity with the TypeS
 
 ## Constraints
 
-- libp2p is pinned to 0.56 because beetswap 0.5 links only against it. Do not bump libp2p without forking beetswap.
+- libp2p is 0.57.1, and beetswap is the fork at `vendor/beetswap/` because upstream 0.5.0 links only against libp2p 0.56. A libp2p bump moves the fork with it; `vendor/beetswap/FORK.md` holds its diff and how to refresh it.
 - Vectors are read from record-docs `spec/fixtures/vectors/*.json` via `RECORD_DOCS_DIR`, defaulting to the sibling `../record-docs`. The spec is normative; never hand-copy expected bytes into this repo.
-- A rust-yamux stream window above 1 MiB breaks js peers: rust-yamux rejects frame bodies over 1 MiB, js-yamux sends one frame per write as large as the window allows, and rust-yamux 0.13 auto-tunes the window past 1 MiB on a high-RTT link. `crates/record-node/src/net/yamux.rs` wraps yamux 0.13 directly with a connection window that caps every stream at 1 MiB, because libp2p-yamux 0.47 exposes no such limit. Do not switch back to libp2p's yamux feature without that cap.
+- A rust-yamux stream window above 1 MiB breaks js peers: rust-yamux rejects frame bodies over 1 MiB, js-yamux sends one frame per write as large as the window allows, and rust-yamux 0.14 auto-tunes the window past 1 MiB on a high-RTT link. `crates/record-node/src/net/yamux.rs` wraps yamux 0.14 directly with a connection window that caps every stream at 1 MiB, because libp2p-yamux 0.48 exposes no such limit. Do not switch back to libp2p's yamux feature without that cap.
 - Model integer-valued protocol numbers as integers, never `f64` — a float changes the DAG-CBOR bytes and every content ID.
 
 ## Commands
