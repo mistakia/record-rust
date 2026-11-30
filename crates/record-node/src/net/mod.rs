@@ -13,4 +13,4 @@ pub mod tor;
 pub mod transport;
 pub mod yamux;
 
-pub use driver::{start, ConnectedPeer, NetworkEvent, NetworkHandle};
+pub use driver::{start, ConnectedPeer, GossipEvent, NetworkEvent, NetworkHandle};

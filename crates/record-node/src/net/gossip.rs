@@ -1,16 +1,27 @@
 //! Gossipsub configured to interoperate with @libp2p/gossipsub under its
 //! StrictSign default: signed messages only, and a message id equal to
 //! js `msgIdFnStrictSign` — the sender's protobuf public key followed by
-//! the 8-byte big-endian sequence number.
+//! the 8-byte big-endian sequence number. Every topic is allowed, since a
+//! node holds one per library and may hold more than rust-gossipsub's
+//! default cap of 100, and an RPC may be as large as js accepts: js decodes
+//! up to 4 MiB per RPC with no separate control-message limit, while
+//! gossipsub 0.50's 16 KiB default would refuse a hello that subscribes to
+//! many topics and cut the peer off (rust-libp2p issues 6667, 6668).
 
 use anyhow::{anyhow, Result};
-use libp2p::gossipsub::{self, ConfigBuilder, MessageAuthenticity, MessageId, ValidationMode};
+use libp2p::gossipsub::{
+    self, AllowAllSubscriptionFilter, ConfigBuilder, IdentityTransform, MessageAuthenticity, MessageId, ValidationMode,
+};
 use libp2p::identity::Keypair;
 use libp2p::multihash::Multihash;
 use libp2p::PeerId;
 
-/// Record messages are at most 256 KiB of JSON; leave room for RPC framing.
-pub const MAX_TRANSMIT_BYTES: usize = 1024 * 1024;
+/// The largest RPC js gossipsub reads (it-length-prefixed's 4 MiB
+/// `MAX_DATA_LENGTH`); Record messages themselves are at most 256 KiB.
+pub const MAX_TRANSMIT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Gossipsub with every topic allowed.
+pub type Gossipsub = gossipsub::Behaviour<IdentityTransform, AllowAllSubscriptionFilter>;
 /// Multihash code of an identity multihash, which inlines an Ed25519 or
 /// secp256k1 public key in its peer id.
 const IDENTITY_MULTIHASH_CODE: u64 = 0x00;
@@ -37,15 +48,22 @@ fn message_id(message: &gossipsub::Message) -> MessageId {
     }
 }
 
-pub fn build_gossipsub(keypair: &Keypair) -> Result<gossipsub::Behaviour> {
+pub fn build_gossipsub(keypair: &Keypair) -> Result<Gossipsub> {
     let config = ConfigBuilder::default()
         .validation_mode(ValidationMode::Strict)
         .message_id_fn(message_id)
         .max_transmit_size(MAX_TRANSMIT_BYTES)
+        .max_control_message_size(MAX_TRANSMIT_BYTES)
+        .flood_publish(true)
         .build()
         .map_err(|error| anyhow!("gossipsub config: {error}"))?;
-    gossipsub::Behaviour::new(MessageAuthenticity::Signed(keypair.clone()), config)
-        .map_err(|error| anyhow!("gossipsub: {error}"))
+    Gossipsub::new_with_subscription_filter_and_transform(
+        MessageAuthenticity::Signed(keypair.clone()),
+        config,
+        AllowAllSubscriptionFilter {},
+        IdentityTransform,
+    )
+    .map_err(|error| anyhow!("gossipsub: {error}"))
 }
 
 #[cfg(test)]

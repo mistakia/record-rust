@@ -10,8 +10,14 @@
 //!   kept by the reservation keeper (a 10 s check, a forced fresh reservation
 //!   every 90 min), and turns its DHT to server mode once it holds it;
 //! - `masked` listens on nothing and advertises nothing.
+//!
+//! Gossipsub (§5.3, §5.4) runs through the same handle: subscribe,
+//! unsubscribe and publish are commands, and every message, topic join and
+//! topic leave goes to the one consumer that took [`NetworkHandle::gossip`].
+//! A peer leaves every topic when its last connection closes, which
+//! gossipsub does not report as an unsubscription.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -23,14 +29,14 @@ use libp2p::identity::Keypair;
 use libp2p::multiaddr::Protocol;
 use libp2p::swarm::dial_opts::DialOpts;
 use libp2p::swarm::{ConnectionId, SwarmEvent};
-use libp2p::{identify, kad, relay, Multiaddr, PeerId, Swarm};
+use libp2p::{gossipsub, identify, kad, relay, Multiaddr, PeerId, Swarm};
 use record_core::Cid;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::config::{NetworkConfig, NetworkMode};
 use crate::net::behaviour::{build_behaviour, Behaviour, BehaviourEvent, Parts};
-use crate::net::blockstore::NetworkBlockstore;
+use crate::net::blockstore::{verify_block, NetworkBlockstore};
 use crate::net::gate::{is_circuit, last_peer_id, Gate};
 use crate::net::transport::build_transport;
 use crate::peer::now_ms;
@@ -75,11 +81,22 @@ pub enum NetworkEvent {
     },
 }
 
+/// What gossipsub delivered: a message from its signer, or a remote peer
+/// joining or leaving a topic.
+#[derive(Clone, Debug)]
+pub enum GossipEvent {
+    Message { topic: String, from: PeerId, data: Vec<u8> },
+    Joined { topic: String, peer_id: PeerId },
+    Left { topic: String, peer_id: PeerId },
+}
+
 #[derive(Default)]
 struct Published {
     connections: HashMap<PeerId, BTreeMap<ConnectionId, (Multiaddr, u64)>>,
     listen: Vec<Multiaddr>,
     external: Vec<Multiaddr>,
+    /// Each topic's remote subscribers.
+    topics: HashMap<String, BTreeSet<PeerId>>,
 }
 
 type BlockReply = oneshot::Sender<Option<Vec<u8>>>;
@@ -94,16 +111,28 @@ enum Command {
         deadline: Instant,
         reply: BlockReply,
     },
+    Subscribe {
+        topic: String,
+    },
+    Unsubscribe {
+        topic: String,
+    },
+    Publish {
+        topic: String,
+        data: Vec<u8>,
+    },
     Shutdown,
 }
 
 pub struct NetworkHandle {
     peer_id: PeerId,
+    blocks: Arc<Blockstore>,
     mode: NetworkMode,
     announce_addresses: Vec<Multiaddr>,
     commands: mpsc::UnboundedSender<Command>,
     published: Arc<RwLock<Published>>,
     events: broadcast::Sender<NetworkEvent>,
+    gossip: Mutex<Option<mpsc::UnboundedReceiver<GossipEvent>>>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -165,6 +194,45 @@ impl NetworkHandle {
         self.events.subscribe()
     }
 
+    /// The gossip event stream; the first caller takes it.
+    pub fn gossip(&self) -> Option<mpsc::UnboundedReceiver<GossipEvent>> {
+        self.gossip
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    pub fn subscribe(&self, topic: &str) {
+        let _ = self.commands.send(Command::Subscribe {
+            topic: topic.to_owned(),
+        });
+    }
+
+    pub fn unsubscribe(&self, topic: &str) {
+        let _ = self.commands.send(Command::Unsubscribe {
+            topic: topic.to_owned(),
+        });
+    }
+
+    /// Publish on a topic, to every subscribed peer (flood publish); with
+    /// none the message goes nowhere, as js's `allowPublishToZeroTopicPeers`.
+    pub fn publish(&self, topic: &str, data: Vec<u8>) {
+        let _ = self.commands.send(Command::Publish {
+            topic: topic.to_owned(),
+            data,
+        });
+    }
+
+    /// The remote peers subscribed to a topic.
+    pub fn subscribers(&self, topic: &str) -> Vec<PeerId> {
+        let published = self.published.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        published
+            .topics
+            .get(topic)
+            .map(|peers| peers.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
     /// Dial an address; the remote peer id once a connection is up.
     pub async fn dial(&self, address: Multiaddr) -> Result<PeerId, String> {
         let (reply, answer) = oneshot::channel();
@@ -174,13 +242,24 @@ impl NetworkHandle {
         answer.await.map_err(|_| "the network has stopped".to_owned())?
     }
 
-    /// Fetch a block from connected peers over bitswap, storing it once its
-    /// bytes verify; `None` when no peer sent it within `timeout`.
+    /// Fetch a block from connected peers over bitswap; `None` when no peer
+    /// sent it within `timeout`. A block returned is stored, its bytes
+    /// verified against its CID, so a read right after finds it (bitswap's
+    /// own write lands a moment after its answer).
     pub async fn fetch_block(&self, cid: Cid, timeout: Duration) -> Option<Vec<u8>> {
         let (reply, answer) = oneshot::channel();
         let deadline = Instant::now() + timeout;
         self.commands.send(Command::FetchBlock { cid, deadline, reply }).ok()?;
-        answer.await.ok().flatten()
+        let bytes = answer.await.ok().flatten()?;
+        let blocks = Arc::clone(&self.blocks);
+        tokio::task::spawn_blocking(move || {
+            verify_block(&cid, &bytes).ok()?;
+            blocks.put_cid(&cid, &bytes).ok()?;
+            Some(bytes)
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// Stop the swarm: stop listening, close every connection and wait for
@@ -219,7 +298,7 @@ pub fn start(config: &NetworkConfig, keypair: Keypair, blocks: Arc<Blockstore>) 
             keypair: keypair.clone(),
             relay_client,
             gate,
-            blockstore: Arc::new(NetworkBlockstore::new(blocks)),
+            blockstore: Arc::new(NetworkBlockstore::new(Arc::clone(&blocks))),
         },
     )?;
     let swarm_config = libp2p::swarm::Config::with_tokio_executor()
@@ -258,6 +337,7 @@ pub fn start(config: &NetworkConfig, keypair: Keypair, blocks: Arc<Blockstore>) 
     let (commands, receiver) = mpsc::unbounded_channel();
     let published = Arc::new(RwLock::new(Published::default()));
     let (events, _) = broadcast::channel(1024);
+    let (gossip_events, gossip) = mpsc::unbounded_channel();
     let bootstrap = parse_addresses(&config.bootstrap, "bootstrap")?;
     let mut driver = Driver {
         swarm,
@@ -265,6 +345,7 @@ pub fn start(config: &NetworkConfig, keypair: Keypair, blocks: Arc<Blockstore>) 
         reserve_on_relays: config.mode == NetworkMode::Public && announce_addresses.is_empty(),
         published: Arc::clone(&published),
         events: events.clone(),
+        gossip: gossip_events,
         dials: HashMap::new(),
         fetches: HashMap::new(),
         relay_circuit,
@@ -282,11 +363,13 @@ pub fn start(config: &NetworkConfig, keypair: Keypair, blocks: Arc<Blockstore>) 
     });
     Ok(NetworkHandle {
         peer_id,
+        blocks,
         mode: config.mode,
         announce_addresses,
         commands,
         published,
         events,
+        gossip: Mutex::new(Some(gossip)),
         task: Mutex::new(Some(task)),
     })
 }
@@ -314,6 +397,7 @@ struct Driver {
     reserve_on_relays: bool,
     published: Arc<RwLock<Published>>,
     events: broadcast::Sender<NetworkEvent>,
+    gossip: mpsc::UnboundedSender<GossipEvent>,
     dials: HashMap<ConnectionId, oneshot::Sender<Result<PeerId, String>>>,
     fetches: HashMap<beetswap::QueryId, (Instant, BlockReply)>,
     /// A relayed node's relay and the circuit address it listens on.
@@ -336,6 +420,20 @@ impl Driver {
                     Some(Command::FetchBlock { cid, deadline, reply }) => {
                         let query = self.swarm.behaviour_mut().bitswap.get(&cid);
                         self.fetches.insert(query, (deadline, reply));
+                    }
+                    Some(Command::Subscribe { topic }) => {
+                        if let Err(error) = self.swarm.behaviour_mut().gossipsub.subscribe(&gossipsub::IdentTopic::new(topic)) {
+                            tracing::warn!(%error, "gossipsub subscribe refused");
+                        }
+                    }
+                    Some(Command::Unsubscribe { topic }) => {
+                        self.swarm.behaviour_mut().gossipsub.unsubscribe(&gossipsub::IdentTopic::new(topic));
+                    }
+                    Some(Command::Publish { topic, data }) => {
+                        match self.swarm.behaviour_mut().gossipsub.publish(gossipsub::IdentTopic::new(topic.clone()), data) {
+                            Ok(_) | Err(gossipsub::PublishError::NoPeersSubscribedToTopic) => {}
+                            Err(error) => tracing::debug!(%topic, %error, "gossipsub publish failed"),
+                        }
                     }
                     Some(Command::Shutdown) | None => break,
                 },
@@ -485,6 +583,7 @@ impl Driver {
                 num_established,
                 ..
             } => {
+                let mut left = Vec::new();
                 self.publish(|published| {
                     if let Some(connections) = published.connections.get_mut(&peer_id) {
                         connections.remove(&connection_id);
@@ -492,7 +591,17 @@ impl Driver {
                             published.connections.remove(&peer_id);
                         }
                     }
+                    if num_established == 0 {
+                        for (topic, peers) in &mut published.topics {
+                            if peers.remove(&peer_id) {
+                                left.push(topic.clone());
+                            }
+                        }
+                    }
                 });
+                for topic in left {
+                    let _ = self.gossip.send(GossipEvent::Left { topic, peer_id });
+                }
                 let _ = self.events.send(NetworkEvent::ConnectionClosed {
                     peer_id,
                     remaining: num_established,
@@ -539,6 +648,37 @@ impl Driver {
                     if *relay == relay_peer_id && !renewal {
                         listener.reserved_at = Some(Instant::now());
                     }
+                }
+            }
+            BehaviourEvent::Gossipsub(gossipsub::Event::Message { message, .. }) => {
+                let local = *self.swarm.local_peer_id();
+                if let Some(from) = message.source.filter(|source| *source != local) {
+                    let _ = self.gossip.send(GossipEvent::Message {
+                        topic: message.topic.into_string(),
+                        from,
+                        data: message.data,
+                    });
+                }
+            }
+            BehaviourEvent::Gossipsub(gossipsub::Event::Subscribed { peer_id, topic, .. }) => {
+                let topic = topic.into_string();
+                let mut joined = false;
+                self.publish(|published| joined = published.topics.entry(topic.clone()).or_default().insert(peer_id));
+                if joined {
+                    let _ = self.gossip.send(GossipEvent::Joined { topic, peer_id });
+                }
+            }
+            BehaviourEvent::Gossipsub(gossipsub::Event::Unsubscribed { peer_id, topic }) => {
+                let topic = topic.into_string();
+                let mut left = false;
+                self.publish(|published| {
+                    left = published
+                        .topics
+                        .get_mut(&topic)
+                        .is_some_and(|peers| peers.remove(&peer_id));
+                });
+                if left {
+                    let _ = self.gossip.send(GossipEvent::Left { topic, peer_id });
                 }
             }
             BehaviourEvent::Bitswap(beetswap::Event::GetQueryResponse { query_id, data }) => {

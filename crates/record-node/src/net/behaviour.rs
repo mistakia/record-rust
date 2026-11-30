@@ -12,12 +12,12 @@ use anyhow::{anyhow, Result};
 use libp2p::identity::Keypair;
 use libp2p::swarm::behaviour::toggle::Toggle;
 use libp2p::swarm::NetworkBehaviour;
-use libp2p::{autonat, dcutr, gossipsub, identify, kad, mdns, ping, relay, upnp, PeerId};
+use libp2p::{autonat, dcutr, identify, kad, mdns, ping, relay, upnp, PeerId};
 
 use crate::config::{NetworkConfig, NetworkMode};
 use crate::net::blockstore::NetworkBlockstore;
 use crate::net::gate::{Gate, PeerGate, ReservationGate};
-use crate::net::gossip::build_gossipsub;
+use crate::net::gossip::{build_gossipsub, Gossipsub};
 
 /// The longest multihash bitswap handles: sha3-512's.
 pub const MAX_MULTIHASH_SIZE: usize = 64;
@@ -40,7 +40,7 @@ pub struct Behaviour {
     pub relay_server: Toggle<relay::Behaviour>,
     pub identify: identify::Behaviour,
     pub ping: ping::Behaviour,
-    pub gossipsub: gossipsub::Behaviour,
+    pub gossipsub: Gossipsub,
     pub kad: Toggle<kad::Behaviour<kad::store::MemoryStore>>,
     pub mdns: Toggle<mdns::tokio::Behaviour>,
     pub autonat: Toggle<autonat::Behaviour>,
