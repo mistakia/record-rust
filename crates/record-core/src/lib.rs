@@ -1,8 +1,8 @@
 //! Record protocol core (spec v2.2.4): DAG-CBOR models and content IDs,
 //! entry signing, records and operations, the access-control chain and
 //! library addresses, capabilities, the oplog with merge and current state,
-//! identity-library state, the heads message, and the unixfs-v1-2025 import
-//! profile. Everything here is runtime-free: a
+//! identity-library state, network message codecs, fingerprint rules, and
+//! the unixfs-v1-2025 import profile. Everything here is runtime-free: a
 //! node supplies blocks and bytes, and calls these as library functions.
 
 pub mod access_control;
@@ -13,6 +13,7 @@ pub mod dag_cbor;
 pub mod entry;
 pub mod error;
 pub mod filter;
+pub mod fingerprint;
 pub mod identity_library;
 pub mod identity_record;
 pub mod message;

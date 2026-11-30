@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use libp2p::Multiaddr;
 use record_core::content_id::{parse_base58btc, to_base58btc};
-use record_core::message::ReplicationMessage;
+use record_core::message::decode_heads_message;
 use record_core::unixfs::import_file;
 use record_node::net::files::fetch_file;
 use record_node::net::gossip::strict_sign_message_id;
@@ -132,9 +132,9 @@ async fn run(cli: Cli) -> Result<String> {
                 if message.source != Some(node) {
                     continue;
                 }
-                match ReplicationMessage::from_json_bytes(&message.data) {
-                    Ok(ReplicationMessage::Heads { heads, .. }) => break heads,
-                    Err(error) => eprintln!("skipping a non-heads message: {error}"),
+                match decode_heads_message(&message.data) {
+                    Some(part) => break part.heads,
+                    None => eprintln!("skipping a non-heads message"),
                 }
             };
             eprintln!("local peer {}", session.local_peer_id());

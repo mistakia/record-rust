@@ -7,11 +7,17 @@ use record_core::access_control::{
     build_ac_chain, build_raw_ac_chain, derive_library, parse_library_address, resolve_ac_chain, LibraryType,
     ResolvedAcChain,
 };
+use record_core::bounds::NETWORK_MESSAGE_MAX_BYTES;
 use record_core::content_id::{canonical_cid, content_id_of_bytes, is_protocol_cid, sha256_hex, to_base58btc};
 use record_core::dag_cbor::{encode, encode_ipld, ipld_from_json};
 use record_core::entry::{signed_entry_from_json, HashedEntry, UnsignedEntry};
+use record_core::fingerprint::{decode_fingerprint, is_degenerate_fingerprint, most_common_count};
 use record_core::identity_library::identity_library_state;
 use record_core::identity_record::IdentityRecord;
+use record_core::message::{
+    announced_entry, encode_announcement, encode_heads_batches, verify_announced_library, verify_announced_profile,
+    AnnouncedLibrary, Announcement,
+};
 use record_core::operation::{validate_operation, Op, Operation};
 use record_core::oplog::{resolve_current_state, Oplog};
 use record_core::records::{
@@ -110,19 +116,16 @@ fn every_vector_file_has_a_test() {
         "current-state-vector.json",
         "entry-acceptance-vector.json",
         "envelope-vector.json",
+        "fingerprint-vector.json",
         "label-vector.json",
         "library-address-vector.json",
         "meta-log-vector.json",
+        "network-message-vector.json",
         "signing-vector.json",
         "unixfs-vector.json",
     ];
-    // The ingest phase runs the audio pipeline smoke with ffmpeg and fpcalc;
-    // the message codecs and fingerprint rules follow in this phase.
-    let deferred = [
-        "audio-pipeline-smoke.json",
-        "fingerprint-vector.json",
-        "network-message-vector.json",
-    ];
+    // The ingest phase runs the audio pipeline smoke with ffmpeg and fpcalc.
+    let deferred = ["audio-pipeline-smoke.json"];
     let present: BTreeSet<String> = std::fs::read_dir(vectors_dir())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -652,6 +655,172 @@ fn meta_log_vector() {
             let well_formed = validate_operation(&payload, LibraryType::Identity, true).is_ok();
             expect_eq("well formed", well_formed, expected["well_formed"].as_bool().unwrap())
         }
+    });
+}
+
+#[test]
+fn network_message_vector() {
+    check_file("network-message-vector.json", |c| {
+        let inputs = &c["inputs"];
+        let expected = &c["expected"];
+        let message = inputs.get("message");
+        if let Some(libraries) = message.and_then(|message| message.get("libraries")) {
+            let announcement = Announcement {
+                libraries: libraries
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|library| AnnouncedLibrary {
+                        address: text(&library["address"]).to_owned(),
+                        about: library.get("about").map(announced_entry),
+                    })
+                    .collect(),
+                profiles: message.unwrap()["profiles"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(announced_entry)
+                    .collect(),
+            };
+            let own_count = announcement.libraries.len();
+            let bytes = encode_announcement(&announcement, own_count, &BTreeMap::new()).ok_or("does not fit")?;
+            expect_eq("json", std::str::from_utf8(&bytes).unwrap(), text(&expected["json"]))?;
+            expect_eq(
+                "byte length",
+                bytes.len() as u64,
+                expected["byte_length"].as_u64().unwrap(),
+            )?;
+            let about = signed(&libraries[0]["about"])?;
+            expect_eq("about hash", about.hash.as_str(), text(&expected["about_entry_hash"]))?;
+            let profile = signed(&message.unwrap()["profiles"][0])?;
+            expect_eq(
+                "profile hash",
+                profile.hash.as_str(),
+                text(&expected["profile_entry_hash"]),
+            )
+        } else if message.is_some_and(|message| message["type"] == "heads") {
+            let heads: Vec<String> = message.unwrap()["heads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|head| text(head).to_owned())
+                .collect();
+            let batches = encode_heads_batches(&heads);
+            expect_eq("message count", batches.len(), 1)?;
+            expect_eq(
+                "json",
+                std::str::from_utf8(&batches[0]).unwrap(),
+                text(&expected["json"]),
+            )?;
+            expect_eq(
+                "byte length",
+                batches[0].len() as u64,
+                expected["byte_length"].as_u64().unwrap(),
+            )
+        } else if let Some(count) = inputs.get("head_count") {
+            let heads: Vec<String> = (0..count.as_u64().unwrap())
+                .map(|head| content_id_of_bytes(&encode_ipld(&ipld_from_json(&json!({ "head": head })).unwrap())))
+                .collect();
+            expect_eq(
+                "first head",
+                heads.first().unwrap().as_str(),
+                text(&inputs["first_head"]),
+            )?;
+            expect_eq("last head", heads.last().unwrap().as_str(), text(&inputs["last_head"]))?;
+            let batches = encode_heads_batches(&heads);
+            let messages: Vec<Value> = batches
+                .iter()
+                .map(|bytes| serde_json::from_slice(bytes).unwrap())
+                .collect();
+            let one_message = serde_json::to_vec(&json!({ "type": "heads", "heads": heads }))
+                .unwrap()
+                .len();
+            let minimum = one_message.div_ceil(NETWORK_MESSAGE_MAX_BYTES);
+            let (last, rest) = messages.split_last().unwrap();
+            let concatenated: Vec<String> = messages
+                .iter()
+                .flat_map(|message| {
+                    message["heads"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|head| text(head).to_owned())
+                })
+                .collect();
+            let actual = json!({
+                "one_message_byte_length": one_message,
+                "max_message_byte_length": NETWORK_MESSAGE_MAX_BYTES,
+                "minimum_message_count": minimum,
+                "incomplete_on_all_but_last": rest.iter().all(|message| message["incomplete"] == true)
+                    && last.get("incomplete").is_none(),
+                "concatenated_heads_equal_input": concatenated == heads,
+            });
+            expect_eq("split", &actual, expected)?;
+            expect_eq(
+                "every message within the bound",
+                batches.iter().all(|bytes| bytes.len() <= NETWORK_MESSAGE_MAX_BYTES),
+                true,
+            )?;
+            expect_eq(
+                "message count at least the minimum",
+                batches.len() >= minimum.max(2),
+                true,
+            )
+        } else if inputs["kind"] == "about" {
+            let address = text(&inputs["address"]);
+            let write_list: Vec<String> = inputs["write_list"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|key| text(key).to_owned())
+                .collect();
+            let name = parse_library_address(address).unwrap().name;
+            let chain = build_ac_chain(&name, library_type_of(address), &write_list).unwrap();
+            expect_eq("derived address", chain.address.as_str(), address)?;
+            let blocks: HashMap<String, Vec<u8>> = chain
+                .objects()
+                .into_iter()
+                .map(|object| (object.cid.clone(), object.bytes.clone()))
+                .collect();
+            let announced = AnnouncedLibrary {
+                address: address.to_owned(),
+                about: Some(inputs["entry"].clone()),
+            };
+            let verified =
+                verify_announced_library(&announced, |cid| blocks.get(cid).cloned()).ok_or("chain refused")?;
+            expect_eq(
+                "accepted",
+                verified.about.is_some(),
+                expected["accepted"].as_bool().unwrap(),
+            )
+        } else {
+            expect_eq(
+                "accepted",
+                verify_announced_profile(&inputs["entry"]).is_some(),
+                expected["accepted"].as_bool().unwrap(),
+            )
+        }
+    });
+}
+
+#[test]
+fn fingerprint_vector() {
+    check_file("fingerprint-vector.json", |c| {
+        let fingerprint = text(&c["inputs"]["fingerprint"]);
+        let expected = &c["expected"];
+        let values = decode_fingerprint(fingerprint)
+            .map(|decoded| decoded.values)
+            .unwrap_or_default();
+        let distinct: BTreeSet<u32> = values.iter().copied().collect();
+        let actual = json!({
+            // A fingerprint that does not decode rejects the ingest.
+            "degenerate": is_degenerate_fingerprint(fingerprint).unwrap_or(true),
+            "track_id": compute_track_id(fingerprint).ok(),
+            "value_count": values.len(),
+            "distinct_count": distinct.len(),
+            "most_common_count": most_common_count(&values),
+        });
+        expect_eq("fingerprint", &actual, expected)
     });
 }
 

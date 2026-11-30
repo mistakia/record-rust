@@ -10,7 +10,7 @@ use record_core::access_control::{parse_library_address, AccessControllerWrapper
 use record_core::content_id::{parse_base58btc, DAG_CBOR_CODEC};
 use record_core::dag_cbor::decode_canonical;
 use record_core::entry::SignedEntry;
-use record_core::message::ReplicationMessage;
+use record_core::message::decode_heads_message;
 use record_core::signing::verify_entry_signature;
 use record_core::{Cid, Ipld};
 use std::cmp::Ordering;
@@ -181,19 +181,14 @@ async fn receive_heads(
         if message.source != Some(*node) {
             continue;
         }
-        match ReplicationMessage::from_json_bytes(&message.data) {
-            Ok(ReplicationMessage::Heads {
-                heads: part,
-                incomplete,
-            }) => {
-                heads.extend(part);
-                if incomplete != Some(true) {
+        match decode_heads_message(&message.data) {
+            Some(part) => {
+                heads.extend(part.heads);
+                if !part.incomplete {
                     return Ok(heads);
                 }
             }
-            Err(error) => {
-                tracing::warn!(%error, "ignoring a non-heads message on the library topic")
-            }
+            None => tracing::warn!("ignoring a non-heads message on the library topic"),
         }
     }
 }
