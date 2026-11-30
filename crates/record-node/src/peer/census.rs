@@ -6,22 +6,34 @@
 //! is appended when a day ends; a partial one at stop. Rows older than 90
 //! days are pruned.
 //!
-//! The counts come from [`CensusObservations`]; a node with no libp2p swarm
-//! observes no peer, so its rows count zero until the network phase feeds
-//! them.
+//! The counts come from [`CensusObservations`]: a connection opening and a
+//! peer's identify count it for the day and the week, identify's agent names
+//! its version and mode, a verified announcement counts its libraries, the
+//! peers still connected at a rollover seed the new day and week, a sample
+//! of the connected count is taken every five minutes, and the day's row
+//! carries one rendezvous lookup's count, run as the day closes. Rows are
+//! written one at a time, in order, by one writer task, so a lookup that is
+//! slow to answer (at most two minutes) holds no observation.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use futures::future::BoxFuture;
+use futures::FutureExt;
 use hmac::{Hmac, Mac};
 use rand::RngCore;
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 
 use super::now_ms;
+use crate::net::{NetworkEvent, NetworkHandle};
+use crate::replication::Board;
 use crate::store::access_tokens::iso_timestamp;
 
 pub const SAMPLE_INTERVAL_MS: u64 = 5 * 60_000;
@@ -29,26 +41,66 @@ pub const RETENTION_DAYS: u64 = 90;
 const VERSION_BUCKET_FLOOR: u64 = 3;
 const VERSION_BUCKET_LIMIT: usize = 16;
 const DAY_MS: u64 = 24 * 60 * 60_000;
+/// A day-close lookup that never answers must not hold every later write.
+pub const RENDEZVOUS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What the census reads from the network.
-pub trait CensusObservations: Send + Sync {
+pub trait CensusObservations: Send + Sync + 'static {
+    /// The distinct peer ids connected now: the sample, and the seed of a
+    /// day or week that rolls over while a connection is held.
     fn connected_peer_ids(&self) -> Vec<String>;
-    /// Peers a rendezvous lookup returned, `None` with no rendezvous.
-    fn rendezvous_address_count(&self) -> Option<u64>;
+    /// One rendezvous lookup's distinct addresses, `None` with no rendezvous.
+    fn rendezvous_address_count(&self) -> BoxFuture<'static, Option<u64>>;
 }
 
-/// The observations of a node with no swarm: no peer, no rendezvous.
-pub struct NoNetwork;
+/// The running swarm's observations.
+pub struct NetworkObservations(pub Arc<NetworkHandle>);
 
-impl CensusObservations for NoNetwork {
+impl CensusObservations for NetworkObservations {
     fn connected_peer_ids(&self) -> Vec<String> {
-        Vec::new()
+        self.0.peers().iter().map(|peer| peer.peer_id.to_string()).collect()
     }
 
-    fn rendezvous_address_count(&self) -> Option<u64> {
-        None
+    fn rendezvous_address_count(&self) -> BoxFuture<'static, Option<u64>> {
+        let network = Arc::clone(&self.0);
+        async move {
+            match network.rendezvous() {
+                Some(rendezvous) => Some(rendezvous.count_addresses().await),
+                None => None,
+            }
+        }
+        .boxed()
     }
 }
+
+/// Feed the census the swarm's connection opens and identifies and the
+/// libraries whose announcements verified, until the census stops.
+pub fn observe(census: Arc<Census>, network: &NetworkHandle, board: &Board) -> JoinHandle<()> {
+    let mut events = network.events();
+    let mut libraries = board.verified_libraries();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                event = events.recv() => match event {
+                    Ok(NetworkEvent::ConnectionOpened { peer_id, .. }) => census.observe_connection(&peer_id.to_string()),
+                    Ok(NetworkEvent::Identified { peer_id, agent_version }) => {
+                        census.observe_identify(&peer_id.to_string(), Some(&agent_version));
+                    }
+                    Ok(NetworkEvent::ConnectionClosed { .. }) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
+                library = libraries.recv() => match library {
+                    Some(address) => census.observe_library(&address),
+                    None => break,
+                },
+            }
+        }
+    })
+}
+
+/// Milliseconds since the epoch; the system clock outside tests.
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 pub fn utc_date(ms: u64) -> String {
     iso_timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms))[..10].to_owned()
@@ -185,10 +237,23 @@ struct CensusState {
     week: Week,
 }
 
+enum Write {
+    /// A day's complete row, waiting on the day-close lookup, with the
+    /// week's distinct peers on a week's last day.
+    Closed {
+        row: Map<String, Value>,
+        weekly: Option<usize>,
+    },
+    Partial(Map<String, Value>),
+    Flush(oneshot::Sender<()>),
+}
+
 pub struct Census {
     dir: PathBuf,
-    observations: Box<dyn CensusObservations>,
+    observations: Arc<dyn CensusObservations>,
+    clock: Clock,
     state: Mutex<CensusState>,
+    writes: mpsc::UnboundedSender<Write>,
 }
 
 fn is_date(text: &str) -> bool {
@@ -199,21 +264,93 @@ fn is_date(text: &str) -> bool {
         })
 }
 
+fn append_row(dir: &Path, row: &Map<String, Value>) {
+    let date = row["date"].as_str().unwrap_or_default();
+    let line = format!("{}\n", Value::Object(row.clone()));
+    let written = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(format!("{date}.jsonl")))
+        .and_then(|mut file| file.write_all(line.as_bytes()));
+    if let Err(error) = written {
+        eprintln!("record-node: census write failed: {error}");
+    }
+}
+
+fn prune(dir: &Path, now: u64) -> std::io::Result<()> {
+    let oldest = utc_date(now.saturating_sub(RETENTION_DAYS * DAY_MS));
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if let Some(date) = name.strip_suffix(".jsonl") {
+            if is_date(date) && date < oldest.as_str() {
+                let _ = fs::remove_file(dir.join(&name));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn write_rows(
+    dir: PathBuf,
+    observations: Arc<dyn CensusObservations>,
+    clock: Clock,
+    mut writes: mpsc::UnboundedReceiver<Write>,
+) {
+    while let Some(write) = writes.recv().await {
+        match write {
+            Write::Closed { mut row, weekly } => {
+                let count = tokio::time::timeout(RENDEZVOUS_LOOKUP_TIMEOUT, observations.rendezvous_address_count())
+                    .await
+                    .ok()
+                    .flatten();
+                row.insert("rendezvous_address_count".into(), json!(count));
+                if let Some(weekly) = weekly {
+                    row.insert("weekly_distinct_peer_count".into(), Value::from(weekly));
+                }
+                append_row(&dir, &row);
+                let _ = prune(&dir, clock());
+            }
+            Write::Partial(row) => append_row(&dir, &row),
+            Write::Flush(done) => {
+                let _ = done.send(());
+            }
+        }
+    }
+}
+
 impl Census {
-    /// Start the census: its directory exists, old rows are pruned, and the
-    /// day's first sample is taken.
-    pub fn start(dir: PathBuf, observations: Box<dyn CensusObservations>) -> std::io::Result<Self> {
+    /// Start the census on the system clock.
+    pub fn start(dir: PathBuf, observations: Arc<dyn CensusObservations>) -> std::io::Result<Self> {
+        Self::start_with_clock(dir, observations, Arc::new(now_ms))
+    }
+
+    /// Start the census: its directory exists, old rows are pruned, the
+    /// writer runs, and the day's first sample is taken.
+    pub fn start_with_clock(
+        dir: PathBuf,
+        observations: Arc<dyn CensusObservations>,
+        clock: Clock,
+    ) -> std::io::Result<Self> {
         fs::create_dir_all(&dir)?;
-        let now = now_ms();
+        let now = clock();
+        prune(&dir, now)?;
+        let (writes, receiver) = mpsc::unbounded_channel();
+        tokio::spawn(write_rows(
+            dir.clone(),
+            Arc::clone(&observations),
+            Arc::clone(&clock),
+            receiver,
+        ));
         let census = Self {
             dir,
             observations,
+            clock,
             state: Mutex::new(CensusState {
                 day: Day::new(utc_date(now)),
                 week: Week::new(week_start(now)),
             }),
+            writes,
         };
-        census.prune()?;
         census.tick();
         Ok(census)
     }
@@ -222,36 +359,11 @@ impl Census {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn append_row(&self, row: &Map<String, Value>) {
-        let date = row["date"].as_str().unwrap_or_default();
-        let line = format!("{}\n", Value::Object(row.clone()));
-        let written = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join(format!("{date}.jsonl")))
-            .and_then(|mut file| file.write_all(line.as_bytes()));
-        if let Err(error) = written {
-            eprintln!("record-node: census write failed: {error}");
-        }
-    }
-
-    fn prune(&self) -> std::io::Result<()> {
-        let oldest = utc_date(now_ms().saturating_sub(RETENTION_DAYS * DAY_MS));
-        for entry in fs::read_dir(&self.dir)? {
-            let name = entry?.file_name().to_string_lossy().into_owned();
-            if let Some(date) = name.strip_suffix(".jsonl") {
-                if is_date(date) && date < oldest.as_str() {
-                    let _ = fs::remove_file(self.dir.join(&name));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Close the day when the date moved: its complete row, with the
-    /// week's distinct peers on the row of the week's last day.
+    /// Close the day, and the week with it, when the clock has passed them;
+    /// the peers still connected seed the new day and week, since a held
+    /// connection opens and identifies no more.
     fn roll(&self, state: &mut CensusState) {
-        let now = now_ms();
+        let now = (self.clock)();
         let today = utc_date(now);
         if today == state.day.date {
             return;
@@ -267,16 +379,10 @@ impl Census {
             state.day.peers.insert(peer.clone());
             state.week.peers.insert(peer);
         }
-        let mut row = ended.row(true);
-        row.insert(
-            "rendezvous_address_count".into(),
-            json!(self.observations.rendezvous_address_count()),
-        );
-        if let Some(weekly) = weekly {
-            row.insert("weekly_distinct_peer_count".into(), Value::from(weekly));
-        }
-        self.append_row(&row);
-        let _ = self.prune();
+        let _ = self.writes.send(Write::Closed {
+            row: ended.row(true),
+            weekly,
+        });
     }
 
     /// A connection a peer opened.
@@ -306,34 +412,41 @@ impl Census {
         state.day.libraries.insert(library);
     }
 
-    /// A sample of the connected peer count, every five minutes.
+    /// A sample of the connected peer count, every five minutes; it closes
+    /// the day first if the day has ended.
     pub fn tick(&self) {
         let mut state = self.lock();
         self.roll(&mut state);
-        let connected = self.observations.connected_peer_ids();
-        state.day.samples.push(connected.len() as u64);
-        for peer_id in connected {
-            let peer = state.week.hash(&peer_id);
-            state.day.peers.insert(peer.clone());
-            state.week.peers.insert(peer);
+        let connected = self.observations.connected_peer_ids().len() as u64;
+        state.day.samples.push(connected);
+    }
+
+    /// Wait for every row queued so far to be written.
+    pub async fn flush(&self) {
+        let (done, written) = oneshot::channel();
+        if self.writes.send(Write::Flush(done)).is_ok() {
+            let _ = written.await;
         }
     }
 
     /// The row for a date: today's in progress, or the last complete row
-    /// written for an earlier day.
-    pub fn read_row(&self, date: Option<&str>) -> Option<Value> {
-        let mut state = self.lock();
-        self.roll(&mut state);
-        let date = date.map(str::to_owned).unwrap_or_else(|| state.day.date.clone());
-        if !is_date(&date) {
-            return None;
-        }
-        if date == state.day.date {
-            let mut row = state.day.row(false);
-            row.insert("rendezvous_address_count".into(), Value::Null);
-            return Some(Value::Object(row));
-        }
-        drop(state);
+    /// written for an earlier day (or its last row, when none is complete).
+    pub async fn read_row(&self, date: Option<&str>) -> Option<Value> {
+        let date = {
+            let mut state = self.lock();
+            self.roll(&mut state);
+            let date = date.map(str::to_owned).unwrap_or_else(|| state.day.date.clone());
+            if !is_date(&date) {
+                return None;
+            }
+            if date == state.day.date {
+                let mut row = state.day.row(false);
+                row.insert("rendezvous_address_count".into(), Value::Null);
+                return Some(Value::Object(row));
+            }
+            date
+        };
+        self.flush().await;
         let text = fs::read_to_string(self.dir.join(format!("{date}.jsonl"))).ok()?;
         let rows: Vec<Value> = text
             .lines()
@@ -347,13 +460,16 @@ impl Census {
             .cloned()
     }
 
-    /// Append the day's partial row at stop.
-    pub fn stop(&self) {
-        let mut state = self.lock();
-        self.roll(&mut state);
-        let mut row = state.day.row(false);
-        row.insert("rendezvous_address_count".into(), Value::Null);
-        self.append_row(&row);
+    /// Append the day's partial row at stop, after every row queued before.
+    pub async fn stop(&self) {
+        {
+            let mut state = self.lock();
+            self.roll(&mut state);
+            let mut row = state.day.row(false);
+            row.insert("rendezvous_address_count".into(), Value::Null);
+            let _ = self.writes.send(Write::Partial(row));
+        }
+        self.flush().await;
     }
 }
 
@@ -377,20 +493,32 @@ mod tests {
         assert_eq!(median(&[1, 2, 3, 4]), 3);
     }
 
-    #[test]
-    fn writes_a_partial_row_at_stop_and_reads_today() {
+    struct Quiet;
+
+    impl CensusObservations for Quiet {
+        fn connected_peer_ids(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn rendezvous_address_count(&self) -> BoxFuture<'static, Option<u64>> {
+            async { None }.boxed()
+        }
+    }
+
+    #[tokio::test]
+    async fn writes_a_partial_row_at_stop_and_reads_today() {
         let temp = tempfile::tempdir().unwrap();
-        let census = Census::start(temp.path().join("census"), Box::new(NoNetwork)).unwrap();
-        let today = census.read_row(None).unwrap();
+        let census = Census::start(temp.path().join("census"), Arc::new(Quiet)).unwrap();
+        let today = census.read_row(None).await.unwrap();
         assert_eq!(today["complete"], false);
         assert_eq!(today["distinct_peer_count"], 0);
         census.observe_identify("peer-a", Some("record-node/2.2 (masked)"));
         census.observe_library("/record/x/library");
-        let today = census.read_row(None).unwrap();
+        let today = census.read_row(None).await.unwrap();
         assert_eq!(today["distinct_peer_count"], 1);
         assert_eq!(today["masked_peer_count"], 1);
         assert_eq!(today["announced_library_count"], 1);
-        census.stop();
+        census.stop().await;
         let names: Vec<_> = fs::read_dir(temp.path().join("census")).unwrap().collect();
         assert_eq!(names.len(), 1);
     }

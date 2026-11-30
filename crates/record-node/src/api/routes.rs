@@ -80,7 +80,7 @@ pub async fn route(app: &Arc<App>, request: ApiRequest) -> ApiResult {
     match segments.as_slice() {
         ["settings"] if get => ok(app.peer.settings()),
         ["peers"] if get => ok(app.peer.peers()),
-        ["network-census"] if get => network_census(app, &request),
+        ["network-census"] if get => network_census(app, &request).await,
         ["identity"] if get => ok(app.peer.identity()?),
         ["identity", "export"] if get => ok(app.peer.export_identity()?),
         ["identity", "import"] if method == Method::POST => {
@@ -437,7 +437,7 @@ impl Fields<'_> {
     }
 }
 
-fn network_census(app: &App, request: &ApiRequest) -> ApiResult {
+async fn network_census(app: &App, request: &ApiRequest) -> ApiResult {
     let date = request.query_one("date");
     let is_date = |text: &str| {
         text.len() == 10
@@ -449,7 +449,10 @@ fn network_census(app: &App, request: &ApiRequest) -> ApiResult {
     if date.is_some_and(|date| !is_date(date)) {
         return Err(ApiError::new(400, "VALIDATION_ERROR", "date must be YYYY-MM-DD"));
     }
-    let row = app.census.as_ref().and_then(|census| census.read_row(date));
+    let row = match &app.census {
+        Some(census) => census.read_row(date).await,
+        None => None,
+    };
     found(row, || format!("no census row for {}", date.unwrap_or("today")))
 }
 

@@ -81,6 +81,8 @@ pub struct Board {
     profiles: RwLock<HashMap<String, (HashedEntry, ProfileRecord)>>,
     /// The single write-list key of each verified announced library.
     owners: RwLock<HashMap<String, String>>,
+    /// Who hears of each library an announcement verified (the census).
+    library_listeners: Mutex<Vec<mpsc::UnboundedSender<String>>>,
 }
 
 fn read<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
@@ -92,6 +94,23 @@ fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 }
 
 impl Board {
+    /// Each library address an announcement verifies from now on.
+    pub fn verified_libraries(&self) -> mpsc::UnboundedReceiver<String> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.library_listeners
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(sender);
+        receiver
+    }
+
+    fn library_verified(&self, address: &str) {
+        self.library_listeners
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|listener| listener.send(address.to_owned()).is_ok());
+    }
+
     pub fn progress(&self, address: &str) -> Option<Progress> {
         read(&self.progress).get(address).copied()
     }
@@ -614,6 +633,7 @@ impl Engine {
             if let [owner] = library.chain.write_list() {
                 write(&self.board.owners).insert(address.clone(), owner.clone());
             }
+            self.board.library_verified(address);
             addresses.push(address.clone());
         }
         write(&self.board.announced).insert(verified.from.to_string(), addresses);

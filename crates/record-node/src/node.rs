@@ -2,9 +2,10 @@
 //! directory first, start the libp2p swarm with the stored peer key and the
 //! replication engine above it when a network is configured, start the
 //! census when configured, serve the API on the loopback listener and the
-//! remote listener, and on SIGTERM or SIGINT stop the replication engine and
-//! then the swarm, close the WebSockets, drain the listeners, write the
-//! census's partial row and release the directory. Readiness is the first
+//! remote listener, advertise the API on the local network when configured,
+//! and on SIGTERM or SIGINT send the advertisement's goodbye first, stop the
+//! replication engine and then the swarm, close the WebSockets, drain the
+//! listeners, write the census's partial row and release the directory. Readiness is the first
 //! `GET /settings` answered.
 
 use std::sync::Arc;
@@ -15,7 +16,8 @@ use tokio::sync::watch;
 use crate::api::{App, Listener, Server};
 use crate::cli::{failed, locked, Failure};
 use crate::config::NodeConfig;
-use crate::peer::census::{Census, NoNetwork, SAMPLE_INTERVAL_MS};
+use crate::local_network_advertisement::LocalNetworkAdvertisement;
+use crate::peer::census::{observe, Census, NetworkObservations, SAMPLE_INTERVAL_MS};
 use crate::peer::{OpenError, Peer};
 
 pub async fn serve(config: NodeConfig) -> Result<(), Failure> {
@@ -51,16 +53,23 @@ pub async fn serve(config: NodeConfig) -> Result<(), Failure> {
         }
         None => None,
     };
-    let census = if census_on {
-        let census = Census::start(data_dir.join("census"), Box::new(NoNetwork))
+    // The config refuses a census without a network.
+    let census = match (&network, census_on) {
+        (Some((network, _)), true) => {
+            let census = Census::start(
+                data_dir.join("census"),
+                Arc::new(NetworkObservations(Arc::clone(network))),
+            )
             .map_err(|error| failed(format!("the census did not start: {error}")))?;
-        Some(Arc::new(census))
-    } else {
-        None
+            let census = Arc::new(census);
+            let observer = observe(Arc::clone(&census), network, &peer.board());
+            Some((census, observer))
+        }
+        _ => None,
     };
     let app = App::new(
         Arc::clone(&peer),
-        census.clone(),
+        census.as_ref().map(|(census, _)| Arc::clone(census)),
         config.cors_origins.clone(),
         config.managed_label_libraries.clone(),
         data_dir.join("access-tokens.json"),
@@ -115,7 +124,23 @@ pub async fn serve(config: NodeConfig) -> Result<(), Failure> {
             ),
         }
     }
-    let sampler = census.clone().map(|census| {
+    // A failure here, such as node_url naming an address this host no
+    // longer holds, leaves the node serving unadvertised.
+    let mut advertisement = None;
+    if config.local_network_advertisement {
+        if let Some(node_url) = &config.node_url {
+            let peer_id = peer.settings()["peer_id"].as_str().unwrap_or_default().to_owned();
+            match LocalNetworkAdvertisement::start(node_url, &peer_id) {
+                Ok(started) => {
+                    println!("record-node advertising {node_url} on the local network as _record-api._tcp");
+                    advertisement = Some(started);
+                }
+                Err(error) => eprintln!("local network advertisement of {node_url} failed to start: {error}"),
+            }
+        }
+    }
+    let sampler = census.as_ref().map(|(census, _)| {
+        let census = Arc::clone(census);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_millis(SAMPLE_INTERVAL_MS));
             interval.tick().await;
@@ -131,6 +156,10 @@ pub async fn serve(config: NodeConfig) -> Result<(), Failure> {
         _ = interrupt.recv() => "SIGINT",
     };
     println!("{signal_name}: stopping");
+    // The goodbye goes first, so clients drop the node before its API closes.
+    if let Some(advertisement) = advertisement {
+        advertisement.stop().await;
+    }
     if let Some((network, replication)) = &network {
         replication.stop().await;
         network.shutdown().await;
@@ -147,8 +176,9 @@ pub async fn serve(config: NodeConfig) -> Result<(), Failure> {
     if let Some(remote) = remote {
         remote.stopped().await;
     }
-    if let Some(census) = census {
-        census.stop();
+    if let Some((census, observer)) = census {
+        observer.abort();
+        census.stop().await;
     }
     drop(app);
     // The last holder of the peer drops it here, releasing the lock.

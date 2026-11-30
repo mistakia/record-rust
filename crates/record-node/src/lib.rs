@@ -8,6 +8,7 @@ pub mod config;
 pub mod index;
 #[cfg(feature = "ingest")]
 pub mod ingest;
+pub mod local_network_advertisement;
 pub mod net;
 #[cfg(feature = "http_api")]
 mod node;
