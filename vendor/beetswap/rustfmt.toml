@@ -1,0 +1,2 @@
+# Upstream beetswap formats with rustfmt defaults; this file stops the search at the
+# workspace rustfmt.toml so the vendored source stays byte-identical to upstream.

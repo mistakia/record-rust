@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/record-core", "crates/record-node", "crates/record-ffi"]
+members = ["crates/record-core", "crates/record-node", "crates/record-ffi", "vendor/beetswap"]
 
 [workspace.package]
 edition = "2021"
@@ -12,13 +12,14 @@ record-core = { path = "crates/record-core" }
 record-node = { path = "crates/record-node" }
 # libp2p stays on 0.56 because beetswap 0.5 links only against it (libp2p-swarm 0.47).
 libp2p = { version = "0.56", default-features = false }
-beetswap = "0.5"
+# beetswap 0.5.0 forked onto libp2p 0.57.1 and multihash-codetable 0.2.2 (vendor/beetswap/FORK.md).
+beetswap = { path = "vendor/beetswap" }
 # 0.13 only: record-node wraps it directly to cap the stream window (crates/record-node/src/net/yamux.rs).
 yamux = "0.13"
 blockstore = "0.8"
 cid = "0.11"
 multihash = "0.19"
-multihash-codetable = "0.1"
+multihash-codetable = "0.2.2"
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -54,8 +55,3 @@ hmac = "0.12"
 # The URL ingest download (record-node feature ingest): each hop resolved through the
 # resolver's destination guard, rustls with the webpki roots, no system TLS.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream"] }
-
-# Every published core2 release is yanked, and multihash-codetable 0.1 (pulled in by
-# beetswap 0.5) still requires core2 0.4. Pin the upstream source at its 0.4.0 commit.
-[patch.crates-io]
-core2 = { git = "https://github.com/technocreatives/core2", rev = "545e84bcb0f235b12e21351e0c69767958efe2a7" }
