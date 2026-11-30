@@ -40,6 +40,7 @@ indexmap.workspace = true
 rand.workspace = true
 bs58.workspace = true
 ipld-core.workspace = true
+serde_ipld_dagcbor.workspace = true
 cid.workspace = true
 thiserror = "2"
 data-encoding = "2"
