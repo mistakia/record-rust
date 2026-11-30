@@ -4,7 +4,7 @@ Rust implementation of the Record protocol, being built to parity with the TypeS
 
 ## Layout
 
-- `crates/record-core` — DAG-CBOR models, content IDs (CIDv1 dag-cbor sha3-512, base58btc), signing (secp256k1 over `sha256(sha256(cbor))`, low-S DER), library addresses, the unixfs-v1-2025 profile.
+- `crates/record-core` — the protocol with no I/O: DAG-CBOR, content IDs (CIDv1 dag-cbor sha3-512, base58btc), signing (secp256k1 over `sha256(sha256(cbor))`, low-S DER), records and their validation, capabilities, the AC chain and library addresses, the oplog (`Oplog::merge`, `append`, `sign_local_entry`) with accepted, inert and rejected verdicts and current state, the identity library, the announcement and heads codecs, fingerprint rules, the unixfs-v1-2025 profile. serde_json runs with `preserve_order` workspace-wide, because an announcement's JSON keeps the key order its entry arrived with.
 - `crates/record-node` — the node: library plus the `record-node` binary, with cargo features `http_api` and `ingest` (both default). `src/net/` holds libp2p transport (TCP, pnet, noise, yamux, relay client with pnet inside circuits), gossipsub with js-matching message ids, heads exchange, beetswap, index_only replication.
 - `crates/record-ffi` — UniFFI surface for Swift; `scripts/build-xcframework.sh` builds the XCFramework.
 - `crates/record-interop` — spike-only CLI against a running record-node. Deleted at the parity close-out; do not build product features on it.
