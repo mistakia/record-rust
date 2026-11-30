@@ -43,6 +43,7 @@ ipld-core.workspace = true
 serde_ipld_dagcbor.workspace = true
 cid.workspace = true
 thiserror = "2"
+tokio-socks = "0.5"
 data-encoding = "2"
 axum = { workspace = true, optional = true }
 multer = { workspace = true, optional = true }

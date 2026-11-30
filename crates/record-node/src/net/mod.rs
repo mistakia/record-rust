@@ -1,7 +1,16 @@
-//! libp2p networking: the transport profile record-node speaks, gossipsub
-//! with js-compatible message ids, and the capped yamux muxer. Nothing
-//! drives a swarm yet; the behaviour and driver arrive with the swarm.
+//! libp2p networking (§5.5, §5.6): the transport each network mode speaks
+//! (TCP or the Tor SOCKS5 dialer, the relay client, the Record pre-shared
+//! key, noise and the capped yamux), the connection gate, the composed
+//! behaviour with bitswap over the node's block store, and the driver that
+//! owns the swarm behind a [`driver::NetworkHandle`].
 
+pub mod behaviour;
+pub mod blockstore;
+pub mod driver;
+pub mod gate;
 pub mod gossip;
+pub mod tor;
 pub mod transport;
 pub mod yamux;
+
+pub use driver::{start, ConnectedPeer, NetworkEvent, NetworkHandle};

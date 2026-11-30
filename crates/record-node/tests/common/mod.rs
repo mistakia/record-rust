@@ -1,10 +1,13 @@
 //! Shared by the storage tests: the committed record-node 908a4fb fixture,
-//! always copied to a temporary directory before it is opened.
+//! always copied to a temporary directory before it is opened; `network`
+//! holds the network tests' helpers.
 
 #![allow(dead_code)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
+
+pub mod network;
 
 use record_node::store::{DataDir, DataPaths};
 use serde_json::Value;
