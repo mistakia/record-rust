@@ -118,18 +118,22 @@ jobs:
         env:
           RECORD_NODE_BINARY: ${{ github.workspace }}/target/release/record-node
         run: |
-          # The chapter 7 operation only replication cases send (a reader
-          # checking it holds a replicated blob); it goes when that file
-          # turns on with the networking phase.
-          deferred=(
-            '{"method":"HEAD","template":"/audio/{cid}"}'
+          # Cases excluded by exact title, each needing a part of the swarm
+          # the next networking sub-phase adds.
+          excluded=(
+            # §5.2 content-network discovery: a third node found over the DHT.
+            '§5.2 [MUST] with the DHT on, a node bootstrapped from one peer comes to list a third node bootstrapped from that same peer (GET /peers)'
           )
+          skip=()
+          for title in "${excluded[@]}"; do
+            skip+=("--test-skip-pattern=^$(printf '%s' "$title" | sed 's/[][\.*^$()+?{}|/]/\\&/g')\$")
+          done
           export RECORD_CONFORMANCE_COVERAGE_FILE="$RUNNER_TEMP/conformance-coverage.jsonl"
           : > "$RECORD_CONFORMANCE_COVERAGE_FILE"
-          node --test --test-concurrency=1 \
+          node --test --test-concurrency=1 "${skip[@]}" \
             cases/node-contract-conformance.test.mjs \
             cases/token-cli-conformance.test.mjs \
             cases/http-api-conformance.test.mjs \
-            cases/content-processing-conformance.test.mjs
-          printf '%s\n' "${deferred[@]}" >> "$RECORD_CONFORMANCE_COVERAGE_FILE"
+            cases/content-processing-conformance.test.mjs \
+            cases/replication-conformance.test.mjs
           node --test 'coverage/*.test.mjs'
