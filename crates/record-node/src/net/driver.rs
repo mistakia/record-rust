@@ -16,6 +16,12 @@
 //! topic leave goes to the one consumer that took [`NetworkHandle::gossip`].
 //! A peer leaves every topic when its last connection closes, which
 //! gossipsub does not report as an unsubscription.
+//!
+//! Discovery (§5.2): the DHT on `/ipfs/kad/1.0.0` learns each identified
+//! peer that serves it at the addresses identify reports (a masked node
+//! keeps only public ones, as js's `removePrivateAddressesMapper`), and
+//! bootstraps once it knows one; a peer kad or mDNS discovers is dialed
+//! when it is not connected, as record-node's `dial_discovered`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
@@ -27,9 +33,9 @@ use libp2p::core::transport::ListenerId;
 use libp2p::core::ConnectedPoint;
 use libp2p::identity::Keypair;
 use libp2p::multiaddr::Protocol;
-use libp2p::swarm::dial_opts::DialOpts;
+use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
 use libp2p::swarm::{ConnectionId, SwarmEvent};
-use libp2p::{gossipsub, identify, kad, relay, Multiaddr, PeerId, Swarm};
+use libp2p::{gossipsub, identify, kad, mdns, relay, Multiaddr, PeerId, Swarm};
 use record_core::Cid;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -37,7 +43,7 @@ use tokio::task::JoinHandle;
 use crate::config::{NetworkConfig, NetworkMode};
 use crate::net::behaviour::{build_behaviour, Behaviour, BehaviourEvent, Parts};
 use crate::net::blockstore::{verify_block, NetworkBlockstore};
-use crate::net::gate::{is_circuit, last_peer_id, Gate};
+use crate::net::gate::{is_circuit, is_private, last_peer_id, Gate};
 use crate::net::transport::build_transport;
 use crate::peer::now_ms;
 use crate::store::Blockstore;
@@ -351,6 +357,7 @@ pub fn start(config: &NetworkConfig, keypair: Keypair, blocks: Arc<Blockstore>) 
         relay_circuit,
         circuit_listener: None,
         public_reservation: None,
+        kad_bootstrapped: false,
     };
     let task = tokio::spawn(async move {
         driver.keep_relay_reservation();
@@ -405,6 +412,9 @@ struct Driver {
     circuit_listener: Option<CircuitListener>,
     /// A public node's reservation: its listener and the relay.
     public_reservation: Option<(ListenerId, PeerId)>,
+    /// Whether the DHT has run its first bootstrap; later ones are kad's
+    /// own periodic and new-peer bootstraps.
+    kad_bootstrapped: bool,
 }
 
 impl Driver {
@@ -633,6 +643,9 @@ impl Driver {
                 {
                     self.reserve_on(peer_id, connection_id, &info.listen_addrs);
                 }
+                if info.protocols.contains(&kad::PROTOCOL_NAME) {
+                    self.learn_dht_peer(peer_id, &info.listen_addrs);
+                }
                 let _ = self.events.send(NetworkEvent::Identified {
                     peer_id,
                     agent_version: info.agent_version,
@@ -681,6 +694,26 @@ impl Driver {
                     let _ = self.gossip.send(GossipEvent::Left { topic, peer_id });
                 }
             }
+            BehaviourEvent::Kad(kad::Event::RoutingUpdated { peer, addresses, .. }) => {
+                self.dial_discovered(peer, addresses.into_vec());
+            }
+            BehaviourEvent::Kad(kad::Event::OutboundQueryProgressed {
+                result: kad::QueryResult::GetClosestPeers(Ok(found)),
+                ..
+            }) => {
+                for info in found.peers {
+                    self.dial_discovered(info.peer_id, info.addrs);
+                }
+            }
+            BehaviourEvent::Mdns(mdns::Event::Discovered(found)) => {
+                let mut by_peer: HashMap<PeerId, Vec<Multiaddr>> = HashMap::new();
+                for (peer_id, address) in found {
+                    by_peer.entry(peer_id).or_default().push(address);
+                }
+                for (peer_id, addresses) in by_peer {
+                    self.dial_discovered(peer_id, addresses);
+                }
+            }
             BehaviourEvent::Bitswap(beetswap::Event::GetQueryResponse { query_id, data }) => {
                 if let Some((_, reply)) = self.fetches.remove(&query_id) {
                     let _ = reply.send(Some(data));
@@ -693,6 +726,36 @@ impl Driver {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// An identified peer serving the DHT: into the routing table at the
+    /// addresses it listens on, and the first one starts the bootstrap that
+    /// asks it for this node's neighbours.
+    fn learn_dht_peer(&mut self, peer_id: PeerId, listen_addrs: &[Multiaddr]) {
+        let masked = self.mode == NetworkMode::Masked;
+        let Some(kad) = self.swarm.behaviour_mut().kad.as_mut() else {
+            return;
+        };
+        for address in listen_addrs.iter().filter(|address| !(masked && is_private(address))) {
+            kad.add_address(&peer_id, address.clone());
+        }
+        if !self.kad_bootstrapped && kad.bootstrap().is_ok() {
+            self.kad_bootstrapped = true;
+        }
+    }
+
+    /// Dial a discovered peer that is neither this node nor connected.
+    fn dial_discovered(&mut self, peer_id: PeerId, addresses: Vec<Multiaddr>) {
+        if peer_id == *self.swarm.local_peer_id() || self.swarm.is_connected(&peer_id) {
+            return;
+        }
+        let options = DialOpts::peer_id(peer_id)
+            .condition(PeerCondition::DisconnectedAndNotDialing)
+            .addresses(addresses)
+            .build();
+        if let Err(error) = self.swarm.dial(options) {
+            tracing::debug!(%peer_id, %error, "discovered peer not dialed");
         }
     }
 
