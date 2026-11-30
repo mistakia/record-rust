@@ -6,6 +6,7 @@
 //! pinned: they sit in a byte-capped cache, evicted least recently used
 //! first unless a pin has since covered them.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -126,62 +127,101 @@ impl PeerWait {
 }
 
 /// Fetched blocks no pin asked for, by CID with their sizes, least recently
-/// used first.
+/// used first. The ledger lives in the pin index too, so blocks fetched
+/// before a restart still count against the bound and are evicted in turn.
 pub struct BlockCache {
     max_bytes: u64,
-    blocks: Mutex<(IndexMap<String, u64>, u64)>,
+    blocks: Mutex<Ledger>,
+}
+
+#[derive(Default)]
+struct Ledger {
+    order: IndexMap<String, u64>,
+    total: u64,
+    next_use: i64,
+    /// Uses not yet written to the pin index: CID to size and use.
+    unwritten: HashMap<String, (u64, i64)>,
+}
+
+impl Ledger {
+    fn used(&mut self, cid: &str, size: u64) {
+        if let Some(old) = self.order.shift_remove(cid) {
+            self.total -= old;
+        }
+        self.order.insert(cid.to_owned(), size);
+        self.total += size;
+        self.unwritten.insert(cid.to_owned(), (size, self.next_use));
+        self.next_use += 1;
+    }
 }
 
 impl BlockCache {
-    pub fn new(max_bytes: u64) -> Self {
-        Self {
-            max_bytes,
-            blocks: Mutex::new((IndexMap::new(), 0)),
+    /// The cache as the pin index last recorded it, trimmed to `max_bytes`.
+    pub fn open(max_bytes: u64, peer: &Peer) -> Self {
+        let recorded = peer.lock().indexes.pins.fetched_blocks().unwrap_or_default();
+        let mut ledger = Ledger::default();
+        for (cid, size, used) in recorded {
+            ledger.order.insert(cid, size);
+            ledger.total += size;
+            ledger.next_use = ledger.next_use.max(used + 1);
         }
+        let cache = Self {
+            max_bytes,
+            blocks: Mutex::new(ledger),
+        };
+        cache.trim(peer);
+        cache
+    }
+
+    fn ledger(&self) -> std::sync::MutexGuard<'_, Ledger> {
+        self.blocks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn touch(&self, cid: &str) {
-        let mut guard = self.blocks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(size) = guard.0.shift_remove(cid) {
-            guard.0.insert(cid.to_owned(), size);
+        let mut ledger = self.ledger();
+        if let Some(&size) = ledger.order.get(cid) {
+            ledger.used(cid, size);
         }
     }
 
     fn remember(&self, cid: &str, size: u64) {
-        let mut guard = self.blocks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(old) = guard.0.shift_remove(cid) {
-            guard.1 -= old;
-        }
-        guard.0.insert(cid.to_owned(), size);
-        guard.1 += size;
+        self.ledger().used(cid, size);
     }
 
-    /// Evict the least recently used blocks past the cap; a block a pin
-    /// now covers leaves the cache but stays stored.
+    /// Evict the least recently used blocks past the cap and write the
+    /// ledger's changes; a block a pin now covers leaves the cache but
+    /// stays stored.
     fn trim(&self, peer: &Peer) {
-        let evicted: Vec<String> = {
-            let mut guard = self.blocks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (used, evicted) = {
+            let mut ledger = self.ledger();
             let mut evicted = Vec::new();
-            while guard.1 > self.max_bytes {
-                let Some((cid, size)) = guard.0.shift_remove_index(0) else {
+            while ledger.total > self.max_bytes {
+                let Some((cid, size)) = ledger.order.shift_remove_index(0) else {
                     break;
                 };
-                guard.1 -= size;
+                ledger.total -= size;
+                ledger.unwritten.remove(&cid);
                 evicted.push(cid);
             }
-            evicted
+            let used: Vec<(String, u64, i64)> = ledger
+                .unwritten
+                .drain()
+                .map(|(cid, (size, used))| (cid, size, used))
+                .collect();
+            (used, evicted)
         };
-        if evicted.is_empty() {
+        if used.is_empty() && evicted.is_empty() {
             return;
         }
         let state = peer.lock();
-        for cid in evicted {
-            let _ = state.indexes.pins.evict(&state.store.blocks, &cid);
+        for cid in &evicted {
+            let _ = state.indexes.pins.evict(&state.store.blocks, cid);
         }
+        let _ = state.indexes.pins.record_fetched(&used, &evicted);
     }
 
     pub fn cached_bytes(&self) -> u64 {
-        self.blocks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).1
+        self.ledger().total
     }
 }
 

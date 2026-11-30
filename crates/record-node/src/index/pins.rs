@@ -36,8 +36,9 @@ const SCHEMA: Schema = Schema {
       CREATE TABLE IF NOT EXISTS root_pins (multihash BLOB PRIMARY KEY, recursive INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS library_pin_sets (id INTEGER PRIMARY KEY, library TEXT NOT NULL UNIQUE, clean INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS library_pins (set_id INTEGER NOT NULL, cid TEXT NOT NULL, recursive INTEGER NOT NULL, PRIMARY KEY (set_id, cid)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS fetched_blocks (cid TEXT PRIMARY KEY, size INTEGER NOT NULL, used INTEGER NOT NULL) WITHOUT ROWID;
     ",
-    tables: &["meta", "block_pins", "root_pins", "library_pin_sets", "library_pins"],
+    tables: &["meta", "block_pins", "root_pins", "library_pin_sets", "library_pins", "fetched_blocks"],
     cache_kib: 32 * 1024,
 };
 
@@ -153,6 +154,40 @@ impl PinIndex {
             return Ok(false);
         }
         blocks.delete_cid(&parse_cid(cid)?)
+    }
+
+    /// The blocks requests fetched that no pin asked for, as the on-demand
+    /// cache last recorded them: CID, size and last use, least recent first.
+    pub fn fetched_blocks(&self) -> StoreResult<Vec<(String, u64, i64)>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT cid, size, used FROM fetched_blocks ORDER BY used")?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Record fetched blocks' sizes and last uses, and drop those evicted.
+    pub fn record_fetched(&self, used: &[(String, u64, i64)], evicted: &[String]) -> StoreResult<()> {
+        if used.is_empty() && evicted.is_empty() {
+            return Ok(());
+        }
+        transaction(&self.connection, |connection| {
+            let mut upsert = connection.prepare_cached(
+                "INSERT INTO fetched_blocks (cid, size, used) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(cid) DO UPDATE SET size = excluded.size, used = excluded.used",
+            )?;
+            for (cid, size, last) in used {
+                upsert.execute(params![cid, *size as i64, last])?;
+            }
+            let mut delete = connection.prepare_cached("DELETE FROM fetched_blocks WHERE cid = ?1")?;
+            for cid in evicted {
+                delete.execute([cid])?;
+            }
+            Ok(())
+        })?;
+        Ok(())
     }
 
     /// The number of blocks with at least one pin.

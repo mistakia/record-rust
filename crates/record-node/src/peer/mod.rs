@@ -356,7 +356,12 @@ impl State {
         };
         let (oplog, _, _) = self.indexes.query.load_oplog(&self.store.blocks, chain, &heads)?;
         self.indexes.query.catch_up(&self.store.blocks, &oplog)?;
-        self.indexes.pins.pin_library(&self.store.blocks, &oplog, |_| true)?;
+        // Item 6 by the library's policy, as a merge decides it: an
+        // `index_only` blob a request cached whole is never pinned here.
+        let policy = self.blob_policy_of(address, oplog.chain().is_writer(&self.public_key()));
+        self.indexes
+            .pins
+            .pin_library(&self.store.blocks, &oplog, |entry| self.keeps(&policy, address, entry))?;
         self.libraries.insert(address.to_owned(), oplog);
         self.notify(Notice::Opened(address.to_owned()));
         Ok(())
@@ -387,11 +392,14 @@ impl State {
             .ok_or_else(|| PeerError::Internal("the node has no identity".to_owned()))?;
         let (entry, _) = store.append(oplog, payload, identity).map_err(store_write_refusal)?;
         indexes.query.catch_up(&store.blocks, oplog)?;
+        let policy = self.blob_policy(address);
+        let keeps = self.keeps(&policy, address, &entry);
+        let State { store, indexes, .. } = self;
         let mut set = indexes.pins.load_set(address)?.unwrap_or_default();
         indexes.pins.begin(address)?;
         let added = indexes
             .pins
-            .pin_into(&store.blocks, &mut set, entry_pins(&store.blocks, &entry, |_| true))?;
+            .pin_into(&store.blocks, &mut set, entry_pins(&store.blocks, &entry, |_| keeps))?;
         indexes.pins.record(address, &added)?;
         indexes.pins.settle(address)?;
         self.notify(Notice::HeadsChanged(address.to_owned()));

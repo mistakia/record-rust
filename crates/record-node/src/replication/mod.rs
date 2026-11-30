@@ -149,7 +149,7 @@ impl Replication {
         };
         let on_demand = OnDemand {
             network: Arc::clone(&network),
-            cache: BlockCache::new(config.audio_cache_max_bytes),
+            cache: BlockCache::open(config.audio_cache_max_bytes, &peer),
             budget: Duration::from_millis(config.audio_fetch_timeout_ms),
         };
         let (notices, notice_receiver) = mpsc::unbounded_channel();

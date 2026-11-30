@@ -3,7 +3,9 @@
 //! resumes, an unlinked one takes nothing more; a selective filter pins
 //! only the matching track's audio; and nodes holding 150 library topics
 //! each still exchange heads (the allow-all subscription filter and the
-//! raised control-message limit).
+//! raised control-message limit); and `index_only` audio played through
+//! the peer fallback is never pinned and stays within the cache bound
+//! across restarts.
 
 mod common;
 
@@ -244,6 +246,92 @@ async fn nodes_holding_150_library_topics_exchange_heads() {
         .network
         .subscribers(&writer.own_library())
         .contains(&writer.network.peer_id()));
+
+    reader.stop().await;
+    writer.stop().await;
+}
+
+/// Play an `index_only` blob whole through the on-demand fetch, as the
+/// audio route's peer fallback does.
+async fn play(node: &ReplicaNode, cid: &str) {
+    let fetched = node
+        .replication
+        .on_demand()
+        .fetch(&node.peer, cid, |size| std::iter::once(0..size).collect())
+        .await;
+    assert!(fetched, "{cid} did not arrive from the writer");
+    assert!(node.peer.has_audio(cid), "{cid} is not stored after the fetch");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn index_only_audio_is_never_pinned_and_stays_within_the_cache_bound_across_restarts() {
+    let (temp, data_dir, library, chirp_audio, other_audio) = fixture_with_a_second_track();
+    let writer = ReplicaNode::start(Some((temp, data_dir)), loopback_config());
+    let address = writer.dial_address().await;
+    let network = record_node::config::NetworkConfig {
+        bootstrap: vec![address.to_string()],
+        ..loopback_config()
+    };
+    let blocks = record_node::store::Blockstore::open(writer.peer.blocks_dir()).unwrap();
+    let size_of = |cid: &str| {
+        let root = record_node::store::blockstore::parse_cid(cid).unwrap();
+        record_node::index::walk_blocks(&blocks, &root, true)
+            .unwrap()
+            .iter()
+            .map(|block| blocks.get_cid(block).unwrap().unwrap().len() as u64)
+            .sum::<u64>()
+    };
+    // Room for either blob alone, never both.
+    let bound = size_of(&chirp_audio).max(size_of(&other_audio)) + 1024;
+    assert!(bound < size_of(&chirp_audio) + size_of(&other_audio));
+    let start = |data: Option<(tempfile::TempDir, std::path::PathBuf)>| {
+        ReplicaNode::start_with(data, network.clone(), |config| config.audio_cache_max_bytes = bound)
+    };
+
+    let reader = start(None);
+    reader.peer.link_library(&library, None).unwrap();
+    reader
+        .peer
+        .set_replication_policy(&library, "index_only", None)
+        .unwrap();
+    wait_for_heads(&reader, &writer, &library, "the index_only library").await;
+    play(&reader, &chirp_audio).await;
+    let index_dir = DataPaths::new(&reader.peer.config().data_dir, None).index_dir;
+
+    // A restart's pin pass decides by policy: the whole cached blob stays
+    // unpinned, and the cache still counts it. The set is left dirty, as a
+    // change cut short leaves it, so the pass visits every entry.
+    let data = reader.stop_keeping_data().await;
+    let pins = PinIndex::open(&index_dir).unwrap();
+    pins.begin(&library).unwrap();
+    let reader = start(data);
+    assert!(
+        !pins.is_pinned(&chirp_audio).unwrap(),
+        "the played blob was pinned at restart"
+    );
+    assert!(reader.replication.on_demand().cache.cached_bytes() <= bound);
+    wait_for_heads(&reader, &writer, &library, "the index_only library after restart").await;
+
+    // The second blob evicts the first, which a ledger lost at restart
+    // would have left stored for good.
+    play(&reader, &other_audio).await;
+    assert!(reader.replication.on_demand().cache.cached_bytes() <= bound);
+    assert!(
+        !reader.peer.has_audio(&chirp_audio),
+        "the blob played before the restart is still stored past the cache bound"
+    );
+
+    let data = reader.stop_keeping_data().await;
+    pins.begin(&library).unwrap();
+    let reader = start(data);
+    for cid in [&chirp_audio, &other_audio] {
+        assert!(!pins.is_pinned(cid).unwrap(), "{cid} was pinned at restart");
+    }
+    assert!(reader.replication.on_demand().cache.cached_bytes() <= bound);
+    assert!(
+        reader.peer.has_audio(&other_audio),
+        "the cached blob was lost at restart"
+    );
 
     reader.stop().await;
     writer.stop().await;

@@ -114,11 +114,17 @@ impl State {
     /// Own libraries keep everything; a link follows its policy, `full`
     /// when none is stored; any other library keeps nothing.
     pub(crate) fn blob_policy(&self, address: &str) -> BlobPolicy {
-        let own = self
+        let writer = self
             .libraries
             .get(address)
             .is_some_and(|oplog| oplog.chain().is_writer(&self.public_key()));
-        if own || address == self.identity_address {
+        self.blob_policy_of(address, writer)
+    }
+
+    /// The policy of a library this identity writes to or not, for an open
+    /// that has not inserted its oplog yet.
+    pub(crate) fn blob_policy_of(&self, address: &str, writer: bool) -> BlobPolicy {
+        if writer || address == self.identity_address {
             return BlobPolicy::Keep;
         }
         match self.effective_policy(address) {

@@ -47,6 +47,15 @@ pub struct ReplicaNode {
 impl ReplicaNode {
     /// A node on `data_dir`, or on a fresh temporary directory.
     pub fn start(data_dir: Option<(TempDir, PathBuf)>, network: NetworkConfig) -> Self {
+        Self::start_with(data_dir, network, |_| {})
+    }
+
+    /// A node whose peer config `adjust` changes first.
+    pub fn start_with(
+        data_dir: Option<(TempDir, PathBuf)>,
+        network: NetworkConfig,
+        adjust: impl FnOnce(&mut PeerConfig),
+    ) -> Self {
         let (dir, path) = match data_dir {
             Some((dir, path)) => (dir, path),
             None => {
@@ -55,7 +64,9 @@ impl ReplicaNode {
                 (dir, path)
             }
         };
-        let peer = Arc::new(Peer::open(peer_config(path, network.clone())).unwrap());
+        let mut config = peer_config(path, network.clone());
+        adjust(&mut config);
+        let peer = Arc::new(Peer::open(config).unwrap());
         let keypair = peer.peer_keypair().unwrap();
         let blocks = Arc::new(record_node::store::Blockstore::open(peer.blocks_dir()).unwrap());
         let network = Arc::new(record_node::net::start(&network, keypair, blocks).unwrap());
@@ -90,8 +101,18 @@ impl ReplicaNode {
     }
 
     pub async fn stop(self) {
+        self.stop_keeping_data().await;
+    }
+
+    /// Stop, handing back the data directory for a restart.
+    pub async fn stop_keeping_data(self) -> Option<(TempDir, PathBuf)> {
         self.replication.stop().await;
         self.network.shutdown().await;
+        let path = self.peer.config().data_dir.clone();
+        drop(self.replication);
+        drop(self.network);
+        drop(self.peer);
+        self._dir.map(|dir| (dir, path))
     }
 
     /// The heads a library holds on this node, sorted.
