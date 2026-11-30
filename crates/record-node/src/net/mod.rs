@@ -2,13 +2,15 @@
 //! (TCP or the Tor SOCKS5 dialer, the relay client, the Record pre-shared
 //! key, noise and the capped yamux), the connection gate, the composed
 //! behaviour with bitswap over the node's block store, and the driver that
-//! owns the swarm behind a [`driver::NetworkHandle`].
+//! owns the swarm behind a [`driver::NetworkHandle`], with the mainline
+//! rendezvous beside it.
 
 pub mod behaviour;
 pub mod blockstore;
 pub mod driver;
 pub mod gate;
 pub mod gossip;
+pub mod rendezvous;
 pub mod tor;
 pub mod transport;
 pub mod yamux;

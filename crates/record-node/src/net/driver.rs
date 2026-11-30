@@ -21,7 +21,10 @@
 //! peer that serves it at the addresses identify reports (a masked node
 //! keeps only public ones, as js's `removePrivateAddressesMapper`), and
 //! bootstraps once it knows one; a peer kad or mDNS discovers is dialed
-//! when it is not connected, as record-node's `dial_discovered`.
+//! when it is not connected, as record-node's `dial_discovered`. The
+//! mainline rendezvous (`rendezvous.rs`) runs beside the swarm when
+//! configured, announcing only a verified address's port: one configured
+//! in `announce_addresses`, one AutoNAT confirmed, or one UPnP mapped.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
@@ -35,15 +38,16 @@ use libp2p::identity::Keypair;
 use libp2p::multiaddr::Protocol;
 use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
 use libp2p::swarm::{ConnectionId, SwarmEvent};
-use libp2p::{gossipsub, identify, kad, mdns, relay, Multiaddr, PeerId, Swarm};
+use libp2p::{autonat, gossipsub, identify, kad, mdns, relay, upnp, Multiaddr, PeerId, Swarm};
 use record_core::Cid;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::config::{NetworkConfig, NetworkMode};
 use crate::net::behaviour::{build_behaviour, Behaviour, BehaviourEvent, Parts};
 use crate::net::blockstore::{verify_block, NetworkBlockstore};
 use crate::net::gate::{is_circuit, is_private, last_peer_id, Gate};
+use crate::net::rendezvous::Rendezvous;
 use crate::net::transport::build_transport;
 use crate::peer::now_ms;
 use crate::store::Blockstore;
@@ -101,6 +105,9 @@ struct Published {
     connections: HashMap<PeerId, BTreeMap<ConnectionId, (Multiaddr, u64)>>,
     listen: Vec<Multiaddr>,
     external: Vec<Multiaddr>,
+    /// Addresses known reachable from outside: configured, AutoNAT
+    /// confirmed or UPnP mapped.
+    verified: Vec<Multiaddr>,
     /// Each topic's remote subscribers.
     topics: HashMap<String, BTreeSet<PeerId>>,
 }
@@ -130,6 +137,56 @@ enum Command {
     Shutdown,
 }
 
+/// What the rendezvous reads from and asks of the swarm.
+#[derive(Clone)]
+pub struct SwarmView {
+    commands: mpsc::UnboundedSender<Command>,
+    published: Arc<RwLock<Published>>,
+    changes: watch::Receiver<u64>,
+}
+
+impl SwarmView {
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Published> {
+        self.published.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Every address this node listens on, advertises or knows reachable.
+    pub fn own_addresses(&self) -> Vec<Multiaddr> {
+        let published = self.read();
+        published
+            .listen
+            .iter()
+            .chain(&published.external)
+            .chain(&published.verified)
+            .cloned()
+            .collect()
+    }
+
+    pub fn verified_addresses(&self) -> Vec<Multiaddr> {
+        self.read().verified.clone()
+    }
+
+    /// The remote address of every open connection.
+    pub fn connected_addresses(&self) -> Vec<Multiaddr> {
+        self.read()
+            .connections
+            .values()
+            .flat_map(|connections| connections.values().map(|(address, _)| address.clone()))
+            .collect()
+    }
+
+    /// A change counter, bumped whenever the node's addresses change.
+    pub fn address_changes(&self) -> watch::Receiver<u64> {
+        self.changes.clone()
+    }
+
+    /// Dial an address, its outcome unwatched.
+    pub fn dial(&self, address: Multiaddr) {
+        let (reply, _) = oneshot::channel();
+        let _ = self.commands.send(Command::Dial { address, reply });
+    }
+}
+
 pub struct NetworkHandle {
     peer_id: PeerId,
     blocks: Arc<Blockstore>,
@@ -139,10 +196,16 @@ pub struct NetworkHandle {
     published: Arc<RwLock<Published>>,
     events: broadcast::Sender<NetworkEvent>,
     gossip: Mutex<Option<mpsc::UnboundedReceiver<GossipEvent>>>,
+    rendezvous: Option<Rendezvous>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl NetworkHandle {
+    /// The mainline rendezvous, when configured.
+    pub fn rendezvous(&self) -> Option<&Rendezvous> {
+        self.rendezvous.as_ref()
+    }
+
     pub fn peer_id(&self) -> PeerId {
         self.peer_id
     }
@@ -271,6 +334,9 @@ impl NetworkHandle {
     /// Stop the swarm: stop listening, close every connection and wait for
     /// them to close, for at most [`SHUTDOWN_DRAIN`].
     pub async fn shutdown(&self) {
+        if let Some(rendezvous) = &self.rendezvous {
+            rendezvous.stop();
+        }
         let _ = self.commands.send(Command::Shutdown);
         let task = self.task.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
         if let Some(mut task) = task {
@@ -341,7 +407,12 @@ pub fn start(config: &NetworkConfig, keypair: Keypair, blocks: Arc<Blockstore>) 
     }
 
     let (commands, receiver) = mpsc::unbounded_channel();
-    let published = Arc::new(RwLock::new(Published::default()));
+    let published = Arc::new(RwLock::new(Published {
+        // Configured announce addresses are reachable by the operator's word.
+        verified: announce_addresses.clone(),
+        ..Published::default()
+    }));
+    let (address_changes, changes) = watch::channel(0u64);
     let (events, _) = broadcast::channel(1024);
     let (gossip_events, gossip) = mpsc::unbounded_channel();
     let bootstrap = parse_addresses(&config.bootstrap, "bootstrap")?;
@@ -358,6 +429,18 @@ pub fn start(config: &NetworkConfig, keypair: Keypair, blocks: Arc<Blockstore>) 
         circuit_listener: None,
         public_reservation: None,
         kad_bootstrapped: false,
+        address_changes,
+    };
+    let rendezvous = match (&config.mainline_rendezvous, config.mode) {
+        (Some(rendezvous), NetworkMode::Public) => Some(Rendezvous::start(
+            rendezvous,
+            SwarmView {
+                commands: commands.clone(),
+                published: Arc::clone(&published),
+                changes,
+            },
+        )?),
+        _ => None,
     };
     let task = tokio::spawn(async move {
         driver.keep_relay_reservation();
@@ -377,6 +460,7 @@ pub fn start(config: &NetworkConfig, keypair: Keypair, blocks: Arc<Blockstore>) 
         published,
         events,
         gossip: Mutex::new(Some(gossip)),
+        rendezvous,
         task: Mutex::new(Some(task)),
     })
 }
@@ -415,6 +499,7 @@ struct Driver {
     /// Whether the DHT has run its first bootstrap; later ones are kad's
     /// own periodic and new-peer bootstraps.
     kad_bootstrapped: bool,
+    address_changes: watch::Sender<u64>,
 }
 
 impl Driver {
@@ -515,6 +600,12 @@ impl Driver {
         change(&mut self.published.write().unwrap_or_else(|poisoned| poisoned.into_inner()));
     }
 
+    /// Publish a change to the node's addresses and tell the watchers.
+    fn publish_addresses(&self, change: impl FnOnce(&mut Published)) {
+        self.publish(change);
+        self.address_changes.send_modify(|version| *version += 1);
+    }
+
     fn on_swarm_event(&mut self, event: SwarmEvent<BehaviourEvent>) {
         match event {
             SwarmEvent::NewListenAddr { address, listener_id } => {
@@ -524,7 +615,7 @@ impl Driver {
                     self.swarm.add_external_address(address.clone());
                 }
                 tracing::info!(%address, ?listener_id, "listening");
-                self.publish(|published| {
+                self.publish_addresses(|published| {
                     if !published.listen.contains(&address) {
                         published.listen.push(address);
                     }
@@ -534,7 +625,7 @@ impl Driver {
                 if self.reserve_on_relays {
                     self.swarm.remove_external_address(&address);
                 }
-                self.publish(|published| published.listen.retain(|known| *known != address));
+                self.publish_addresses(|published| published.listen.retain(|known| *known != address));
             }
             SwarmEvent::ListenerClosed {
                 listener_id, reason, ..
@@ -558,14 +649,14 @@ impl Driver {
                         kad.set_mode(Some(kad::Mode::Server));
                     }
                 }
-                self.publish(|published| {
+                self.publish_addresses(|published| {
                     if !published.external.contains(&address) {
                         published.external.push(address);
                     }
                 });
             }
             SwarmEvent::ExternalAddrExpired { address } => {
-                self.publish(|published| published.external.retain(|known| *known != address));
+                self.publish_addresses(|published| published.external.retain(|known| *known != address));
             }
             SwarmEvent::ConnectionEstablished {
                 peer_id,
@@ -705,6 +796,18 @@ impl Driver {
                     self.dial_discovered(info.peer_id, info.addrs);
                 }
             }
+            BehaviourEvent::Autonat(autonat::Event::StatusChanged { old, new }) => {
+                if let autonat::NatStatus::Public(address) = old {
+                    self.unverify(&address);
+                }
+                if let autonat::NatStatus::Public(address) = new {
+                    self.verify(address);
+                }
+            }
+            BehaviourEvent::Upnp(upnp::Event::NewExternalAddr { external_addr, .. }) => self.verify(external_addr),
+            BehaviourEvent::Upnp(upnp::Event::ExpiredExternalAddr { external_addr, .. }) => {
+                self.unverify(&external_addr);
+            }
             BehaviourEvent::Mdns(mdns::Event::Discovered(found)) => {
                 let mut by_peer: HashMap<PeerId, Vec<Multiaddr>> = HashMap::new();
                 for (peer_id, address) in found {
@@ -743,6 +846,18 @@ impl Driver {
         if !self.kad_bootstrapped && kad.bootstrap().is_ok() {
             self.kad_bootstrapped = true;
         }
+    }
+
+    fn verify(&self, address: Multiaddr) {
+        self.publish_addresses(|published| {
+            if !published.verified.contains(&address) {
+                published.verified.push(address);
+            }
+        });
+    }
+
+    fn unverify(&self, address: &Multiaddr) {
+        self.publish_addresses(|published| published.verified.retain(|known| known != address));
     }
 
     /// Dial a discovered peer that is neither this node nor connected.

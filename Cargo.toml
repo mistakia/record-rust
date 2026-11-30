@@ -52,6 +52,12 @@ multer = "3"
 percent-encoding = "2"
 url = "2"
 hmac = "0.12"
+# The §5.2.1 rendezvous on the BitTorrent mainline DHT (BEP 5).
+mainline = "8"
+# The §5.2.1 info hash.
+sha1 = "0.10"
+# The `_record-api._tcp.local` LAN API advertisement.
+mdns-sd = "0.22"
 # The URL ingest download (record-node feature ingest): each hop resolved through the
 # resolver's destination guard, rustls with the webpki roots, no system TLS.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream"] }

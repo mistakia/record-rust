@@ -50,6 +50,9 @@ multer = { workspace = true, optional = true }
 percent-encoding.workspace = true
 url.workspace = true
 hmac.workspace = true
+mainline.workspace = true
+sha1.workspace = true
+mdns-sd.workspace = true
 unicode-normalization.workspace = true
 reqwest = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
