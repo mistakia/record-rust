@@ -10,11 +10,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # record-docs commit whose vectors (and later conformance suite) this repo is
-  # held to. Bump it on purpose, as record-docs pins RECORD_NODE_COMMIT.
-  RECORD_DOCS_COMMIT: 6933d0a956986e8c2cfca6f706cd280ab0063e46
-  # record-node commit the storage fixture was written by and the round trip
-  # hands the Rust writes back to (scripts/make-fixture-data-dir.mjs).
+  # record-docs commit whose vectors and conformance suite this repo is held
+  # to. Bump it on purpose, as record-docs pins RECORD_NODE_COMMIT.
+  RECORD_DOCS_COMMIT: 9501418989c9a2a46a2e413966fda512aa502a96
+  # record-node commit the storage fixture was written by, the round trip
+  # hands the Rust writes back to (scripts/make-fixture-data-dir.mjs), and
+  # whose cli/fetch-toolchain.sh supplies the conformance job's ffmpeg and fpcalc.
   RECORD_NODE_COMMIT: 908a4fbc14ebb16c5e30bb9896b058318c62f59f
   CARGO_TERM_COLOR: always
   CARGO_BUILD_JOBS: 4
@@ -71,3 +72,65 @@ jobs:
         run: node scripts/check-round-trip.mjs
         env:
           RECORD_NODE_DIR: ${{ github.workspace }}/record-node
+
+  # The record-docs conformance suite against the release binary, for the
+  # case files this phase has turned on. The network-dependent cases, and the
+  # chapter 7 operations only the ingest file sends, are listed in this one
+  # step; each goes when its phase lands.
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out record-rust
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Check out record-docs at the pinned commit
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: mistakia/record-docs
+          ref: ${{ env.RECORD_DOCS_COMMIT }}
+          path: record-docs
+      - name: Check out record-node for the toolchain script
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: mistakia/record-node
+          ref: ${{ env.RECORD_NODE_COMMIT }}
+          path: record-node
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.22.1
+      - name: Install pinned ffmpeg and fpcalc
+        run: sh record-node/cli/fetch-toolchain.sh "$RUNNER_TEMP/audio-tools" >> "$GITHUB_PATH"
+      - name: Build the release binary
+        run: cargo build --release -p record-node
+      - name: Run the turned-on case files and the coverage check
+        working-directory: record-docs/conformance
+        env:
+          RECORD_NODE_BINARY: ${{ github.workspace }}/target/release/record-node
+        run: |
+          # Cases excluded by exact title, each needing a libp2p peer this
+          # node cannot reach until the networking phase runs a swarm.
+          excluded=(
+            # Pairs two loopback nodes and waits for each to list the other in GET /peers.
+            '[node contract] config network.bootstrap connects the node to the named loopback peer'
+            # Reserves a relay circuit on a second loopback node running relay_server.
+            '[node contract] config network.relay_address is accepted and a relayed node reserves on a loopback node running relay_server'
+          )
+          # Chapter 7 operations only content-processing cases send; that
+          # file turns on with ingest, and these lines go with it.
+          deferred=(
+            '{"method":"POST","template":"/import/file"}'
+            '{"method":"HEAD","template":"/audio/{cid}"}'
+            '{"method":"GET","template":"/audio/{cid}"}'
+          )
+          skip=()
+          for title in "${excluded[@]}"; do
+            skip+=("--test-skip-pattern=^$(printf '%s' "$title" | sed 's/[][\.*^$()+?{}|/]/\\&/g')\$")
+          done
+          export RECORD_CONFORMANCE_COVERAGE_FILE="$RUNNER_TEMP/conformance-coverage.jsonl"
+          : > "$RECORD_CONFORMANCE_COVERAGE_FILE"
+          node --test --test-concurrency=1 "${skip[@]}" \
+            cases/node-contract-conformance.test.mjs \
+            cases/token-cli-conformance.test.mjs \
+            cases/http-api-conformance.test.mjs
+          printf '%s\n' "${deferred[@]}" >> "$RECORD_CONFORMANCE_COVERAGE_FILE"
+          node --test 'coverage/*.test.mjs'
