@@ -1,0 +1,42 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # record-docs commit whose vectors (and later conformance suite) this repo is
+  # held to. Bump it on purpose, as record-docs pins RECORD_NODE_COMMIT.
+  RECORD_DOCS_COMMIT: 6933d0a956986e8c2cfca6f706cd280ab0063e46
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: 4
+
+jobs:
+  cargo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out record-rust
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Check out record-docs at the pinned commit
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: mistakia/record-docs
+          ref: ${{ env.RECORD_DOCS_COMMIT }}
+          path: record-docs
+      # The runner's rustup installs the channel and components that
+      # rust-toolchain.toml names on first use.
+      - name: Toolchain
+        run: rustup show active-toolchain && cargo --version
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+        env:
+          RECORD_DOCS_DIR: ${{ github.workspace }}/record-docs
