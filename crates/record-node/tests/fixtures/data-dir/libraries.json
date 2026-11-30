@@ -1,0 +1,19 @@
+{
+  "heads": {
+    "/record/zBwWX9LjfakCYrzN4JkgwoLr2mWbGsBMM5MKyXkLspD2UZLvwkHtSBxP33xJd6VLpaU9dDdDdRYQbQ1kjJUwcm6i7x8mY/identity": [
+      "zBwWX7BzWFsfDCdXNEwWf5Lb5yFKjYzNZc9esUPDJWAwrgr62J1BaUqEN1FEdZn527jj9MP8pxC2A4a4JUX88TVzgNjeS"
+    ],
+    "/record/zBwWX9L7qwxDdwx9AtCEdpa3aX7AzksmNTdewHA26rxX9MxkcP6LFV8rtFyGrdbjfnAgSvQBbA2FHVYYmLuZukJd8xHn9/listens": [],
+    "/record/zBwWX5B5sS6nvT99nbTA1YEZx7BBVneBcA2VRYGVEHjpT18HRmruHnsmFnVSRBKXzMTGhoJgnNAQayP1ZoEch2wEcc5ua/labels": [
+      "zBwWX8BFFpUMZZg1Rzy8vWKpuarrDHFr3Cbsjh3x5dFkNiJ2gJQ7MMihdUxYU536Bk1NzBekTGDHKmnXevTo2Mxpq5zHR"
+    ],
+    "/record/zBwWX732BzpbAZGd7g8wNttRxwqepZzDrJavRAUA7HC7TVLxZ36SZAfCv3VffB8K9DEw6iruAUy1b6B8UcicHuf9fT7GN/zfbegxslao6klwaos5sxsbj3zo": [
+      "zBwWX8GJcjHmWFsUv5Ypf982amFyRF7eRgGUuadgHhgwf4ircDZkWFsxQSKR9JBGCv43yaG5eCb91MqS3qPH5yh7UCQDC"
+    ],
+    "/record/zBwWX5eLa6b53kzRwJ22MMrbFdqc5X3qE7eLTJpSseaWbjWeGzWGpuwrSjsis12QvL4BKYHtqjtD9NG8ncfJTCga6mKo1/hbxwx7kta5zcxkzbsbkdfnsv6d": [
+      "zBwWX6ZKEqmuDjhmKNCPUnVN5N7MMmfHE9qKFEEKk72goXsHAUkqKCLS6dsAyFcyM9q41YtPQKAL2fEWTLCfNwbZw17FT"
+    ]
+  },
+  "unlinking": [],
+  "policies": {}
+}

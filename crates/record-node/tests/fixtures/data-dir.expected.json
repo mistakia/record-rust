@@ -1,0 +1,222 @@
+{
+  "record_node_commit": "908a4fb",
+  "peer_id": "12D3KooWD5nhxXTeYhRhMsMZgVLWc4CEuTaijecPCxsnpNokpU9y",
+  "identity": {
+    "public_key": "025976c26debf10862eea6779d133bdb818c5e2ec2f04f75ee44b3783efdf5aaa9",
+    "meta_log_address": "/record/zBwWX9LjfakCYrzN4JkgwoLr2mWbGsBMM5MKyXkLspD2UZLvwkHtSBxP33xJd6VLpaU9dDdDdRYQbQ1kjJUwcm6i7x8mY/identity",
+    "own_library_address": "/record/zBwWX732BzpbAZGd7g8wNttRxwqepZzDrJavRAUA7HC7TVLxZ36SZAfCv3VffB8K9DEw6iruAUy1b6B8UcicHuf9fT7GN/zfbegxslao6klwaos5sxsbj3zo"
+  },
+  "libraries": [
+    {
+      "id": "ea4ccfef4e8a2da92d54c533c941ab6461c4a796abe9650032fd80dd7112d5b4",
+      "address": "/record/zBwWX9L7qwxDdwx9AtCEdpa3aX7AzksmNTdewHA26rxX9MxkcP6LFV8rtFyGrdbjfnAgSvQBbA2FHVYYmLuZukJd8xHn9/listens",
+      "library_type": "listens",
+      "name": null,
+      "alias": null,
+      "track_count": 0,
+      "audio_size_bytes": 0,
+      "length": 0,
+      "heads": [],
+      "replication_status": {
+        "progress": 0,
+        "total": 0
+      },
+      "is_replicating": false,
+      "connected": true,
+      "is_loading_index": false,
+      "is_processing_index": false,
+      "is_linked": false,
+      "is_own": true,
+      "is_retired": false,
+      "held_capability_ids": [],
+      "replication_mode": "full",
+      "peer_ids": []
+    },
+    {
+      "id": "5d988526a1d9dd8efb0d89a098581d6805d26f6b7a427769f296fb0df956dd7d",
+      "address": "/record/zBwWX5B5sS6nvT99nbTA1YEZx7BBVneBcA2VRYGVEHjpT18HRmruHnsmFnVSRBKXzMTGhoJgnNAQayP1ZoEch2wEcc5ua/labels",
+      "library_type": "labels",
+      "name": null,
+      "alias": null,
+      "track_count": 0,
+      "audio_size_bytes": 0,
+      "length": 0,
+      "heads": [
+        "zBwWX8BFFpUMZZg1Rzy8vWKpuarrDHFr3Cbsjh3x5dFkNiJ2gJQ7MMihdUxYU536Bk1NzBekTGDHKmnXevTo2Mxpq5zHR"
+      ],
+      "replication_status": {
+        "progress": 2,
+        "total": 2
+      },
+      "is_replicating": false,
+      "connected": true,
+      "is_loading_index": false,
+      "is_processing_index": false,
+      "is_linked": false,
+      "is_own": true,
+      "is_retired": false,
+      "held_capability_ids": [],
+      "replication_mode": "full",
+      "peer_ids": []
+    },
+    {
+      "id": "660ab97e0e1afecabda58bde67ec519d1ba9dd8ad997b8fcafa5bb7760eee4ba",
+      "address": "/record/zBwWX732BzpbAZGd7g8wNttRxwqepZzDrJavRAUA7HC7TVLxZ36SZAfCv3VffB8K9DEw6iruAUy1b6B8UcicHuf9fT7GN/zfbegxslao6klwaos5sxsbj3zo",
+      "library_type": "recordstore",
+      "name": "Fixture Library",
+      "alias": null,
+      "track_count": 1,
+      "audio_size_bytes": 156783,
+      "length": 2,
+      "heads": [
+        "zBwWX8GJcjHmWFsUv5Ypf982amFyRF7eRgGUuadgHhgwf4ircDZkWFsxQSKR9JBGCv43yaG5eCb91MqS3qPH5yh7UCQDC"
+      ],
+      "replication_status": {
+        "progress": 2,
+        "total": 2
+      },
+      "is_replicating": false,
+      "connected": true,
+      "is_loading_index": false,
+      "is_processing_index": false,
+      "is_linked": false,
+      "is_own": true,
+      "is_retired": false,
+      "held_capability_ids": [],
+      "replication_mode": "full",
+      "peer_ids": []
+    },
+    {
+      "id": "a6269008ca7bb51e9ed609c96cf01e1082569989e164a9efd620481858326a78",
+      "address": "/record/zBwWX5eLa6b53kzRwJ22MMrbFdqc5X3qE7eLTJpSseaWbjWeGzWGpuwrSjsis12QvL4BKYHtqjtD9NG8ncfJTCga6mKo1/hbxwx7kta5zcxkzbsbkdfnsv6d",
+      "library_type": "recordstore",
+      "name": "Fixture Second",
+      "alias": null,
+      "track_count": 1,
+      "audio_size_bytes": 166292,
+      "length": 2,
+      "heads": [
+        "zBwWX6ZKEqmuDjhmKNCPUnVN5N7MMmfHE9qKFEEKk72goXsHAUkqKCLS6dsAyFcyM9q41YtPQKAL2fEWTLCfNwbZw17FT"
+      ],
+      "replication_status": {
+        "progress": 2,
+        "total": 2
+      },
+      "is_replicating": false,
+      "connected": true,
+      "is_loading_index": false,
+      "is_processing_index": false,
+      "is_linked": false,
+      "is_own": true,
+      "is_retired": false,
+      "held_capability_ids": [],
+      "replication_mode": "full",
+      "peer_ids": []
+    }
+  ],
+  "tracks": [
+    {
+      "id": "951a2e3c6ff961ccfbba31ae3a5601f71278f06bdaa176edeaed86c9a3b783af",
+      "library_addresses": [
+        "/record/zBwWX5eLa6b53kzRwJ22MMrbFdqc5X3qE7eLTJpSseaWbjWeGzWGpuwrSjsis12QvL4BKYHtqjtD9NG8ncfJTCga6mKo1/hbxwx7kta5zcxkzbsbkdfnsv6d"
+      ],
+      "content_cid": "zBwWX8Y25Z4U5PzGdEoy2D4qehkqifRkJL9h7APgF8Nj7kL2q3McxUHasibYDdfnqYpaw2MLHtyxqU4KRxbJvNgKypXQ7",
+      "title": "Fixture Reversed",
+      "artist": "Fixture Artist",
+      "artists": [
+        "Fixture Artist"
+      ],
+      "album": null,
+      "album_artist": null,
+      "remixer": null,
+      "genre": [],
+      "bpm": null,
+      "duration_seconds": 10,
+      "bitrate": 133034,
+      "codec": "FLAC",
+      "sample_rate": 44100,
+      "lossless": true,
+      "artwork": [],
+      "tags": [
+        {
+          "library_address": "/record/zBwWX5B5sS6nvT99nbTA1YEZx7BBVneBcA2VRYGVEHjpT18HRmruHnsmFnVSRBKXzMTGhoJgnNAQayP1ZoEch2wEcc5ua/labels",
+          "tag": "fixture"
+        }
+      ],
+      "listen_count": 0,
+      "have_track": true,
+      "added_at_ms": 1796067541650,
+      "audio_cid": "zb2rhXukwDnHqyYm688QFeB8CP2RzybBwbb4XYMisR2VZudb5",
+      "audio_size_bytes": 166292,
+      "is_pinned": false,
+      "resolvers": []
+    },
+    {
+      "id": "13f92b74d4d33accd2424b87914fbc6d087b7557fb2166330756bdcddcd8b6db",
+      "library_addresses": [
+        "/record/zBwWX732BzpbAZGd7g8wNttRxwqepZzDrJavRAUA7HC7TVLxZ36SZAfCv3VffB8K9DEw6iruAUy1b6B8UcicHuf9fT7GN/zfbegxslao6klwaos5sxsbj3zo"
+      ],
+      "content_cid": "zBwWX88spKnhBvcwo9vg8KohZ3rZzEPxaW1kWUJRWyVcn7Aw5SY8tMb23A3qg69FtmEy6zJj6AG4pVs29n7MtMguLWwjv",
+      "title": "Fixture Chirp",
+      "artist": "Fixture Artist",
+      "artists": [
+        "Fixture Artist"
+      ],
+      "album": null,
+      "album_artist": null,
+      "remixer": null,
+      "genre": [],
+      "bpm": null,
+      "duration_seconds": 10,
+      "bitrate": 125426,
+      "codec": "FLAC",
+      "sample_rate": 44100,
+      "lossless": true,
+      "artwork": [],
+      "tags": [
+        {
+          "library_address": "/record/zBwWX5B5sS6nvT99nbTA1YEZx7BBVneBcA2VRYGVEHjpT18HRmruHnsmFnVSRBKXzMTGhoJgnNAQayP1ZoEch2wEcc5ua/labels",
+          "tag": "fixture"
+        },
+        {
+          "library_address": "/record/zBwWX5B5sS6nvT99nbTA1YEZx7BBVneBcA2VRYGVEHjpT18HRmruHnsmFnVSRBKXzMTGhoJgnNAQayP1ZoEch2wEcc5ua/labels",
+          "tag": "mix/a"
+        }
+      ],
+      "listen_count": 0,
+      "have_track": true,
+      "added_at_ms": 1796067541643,
+      "audio_cid": "zb2rhWrAP3dch4trZWGArAEEN8mqFPhsQ2Jojbedxdq8MtCgH",
+      "audio_size_bytes": 156783,
+      "is_pinned": false,
+      "resolvers": []
+    }
+  ],
+  "labels": {
+    "library_address": "/record/zBwWX5B5sS6nvT99nbTA1YEZx7BBVneBcA2VRYGVEHjpT18HRmruHnsmFnVSRBKXzMTGhoJgnNAQayP1ZoEch2wEcc5ua/labels",
+    "items": [
+      {
+        "track_id": "13f92b74d4d33accd2424b87914fbc6d087b7557fb2166330756bdcddcd8b6db",
+        "tags": [
+          "fixture",
+          "mix/a"
+        ]
+      },
+      {
+        "track_id": "951a2e3c6ff961ccfbba31ae3a5601f71278f06bdaa176edeaed86c9a3b783af",
+        "tags": [
+          "fixture"
+        ]
+      }
+    ],
+    "total": 2
+  },
+  "tokens": [
+    {
+      "id": "908609dd9685",
+      "status": "active",
+      "created_at": "2026-11-30T19:39:02.557Z",
+      "label": "fixture"
+    }
+  ]
+}
