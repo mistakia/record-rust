@@ -45,6 +45,12 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 indexmap = { version = "2", features = ["serde"] }
 rand = "0.8"
 tempfile = "3"
+# The chapter 7 API and its WebSocket bridge (record-node feature http_api).
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+multer = "3"
+percent-encoding = "2"
+url = "2"
+hmac = "0.12"
 
 # Every published core2 release is yanked, and multihash-codetable 0.1 (pulled in by
 # beetswap 0.5) still requires core2 0.4. Pin the upstream source at its 0.4.0 commit.

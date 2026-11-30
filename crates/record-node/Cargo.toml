@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [features]
 default = ["http_api", "ingest"]
-http_api = []
+http_api = ["dep:axum", "dep:multer"]
 ingest = []
 
 [dependencies]
@@ -44,6 +44,12 @@ serde_ipld_dagcbor.workspace = true
 cid.workspace = true
 thiserror = "2"
 data-encoding = "2"
+axum = { workspace = true, optional = true }
+multer = { workspace = true, optional = true }
+percent-encoding.workspace = true
+url.workspace = true
+hmac.workspace = true
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 cid.workspace = true

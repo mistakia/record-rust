@@ -10,12 +10,13 @@
 mod dag;
 pub mod pins;
 pub mod query;
+pub mod reads;
 mod sqlite;
 
 use std::path::Path;
 
 pub use dag::{links_of, walk_blocks};
-pub use pins::{PinIndex, PinPass, PinSet, PIN_INDEX_FILE};
+pub use pins::{entry_pins, PinIndex, PinPass, PinSet, PIN_INDEX_FILE};
 pub use query::{
     CachedEntryBlocks, CatchUp, CatchUpMode, LibraryTotals, OplogSource, ProjectionMarker, QueryIndex, TrackRow,
     QUERY_INDEX_FILE,

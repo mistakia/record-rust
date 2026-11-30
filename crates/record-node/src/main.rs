@@ -1,7 +1,5 @@
-//! The `record-node` binary. The CLI and config contract land in the binary
-//! phase of the parity plan; until then it refuses to run.
+//! The `record-node` binary: the node and its token commands (`cli`).
 
 fn main() {
-    eprintln!("record-node: not yet runnable; see the parity plan's binary phase");
-    std::process::exit(1);
+    std::process::exit(record_node::cli::main(std::env::args_os()));
 }

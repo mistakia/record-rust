@@ -1,0 +1,133 @@
+//! The node's lifecycle (§8.4): open the peer, which locks the data
+//! directory first, start the census when configured, serve the API on the
+//! loopback listener and the remote listener, and on SIGTERM or SIGINT close
+//! the WebSockets, drain the listeners, write the census's partial row and
+//! release the directory. Readiness is the first `GET /settings` answered.
+
+use std::sync::Arc;
+
+use tokio::signal::unix::{signal, SignalKind};
+use tokio::sync::watch;
+
+use crate::api::{App, Listener, Server};
+use crate::cli::{failed, locked, Failure};
+use crate::config::NodeConfig;
+use crate::peer::census::{Census, NoNetwork, SAMPLE_INTERVAL_MS};
+use crate::peer::{OpenError, Peer};
+
+pub async fn serve(config: NodeConfig) -> Result<(), Failure> {
+    let started = std::time::Instant::now();
+    let mut terminate = signal(SignalKind::terminate()).map_err(|error| failed(error.to_string()))?;
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(|error| failed(error.to_string()))?;
+    let data_dir = config.peer.data_dir.clone();
+    let index_dir = config.peer.index_dir.clone();
+    let census_on = config.peer.census;
+    let peer_config = config.peer.clone();
+    let peer = tokio::task::spawn_blocking(move || Peer::open(peer_config))
+        .await
+        .map_err(|error| failed(error.to_string()))?
+        .map_err(|error| match error {
+            OpenError::Locked(message) => locked(message),
+            OpenError::Failed(message) => failed(message),
+        })?;
+    let peer = Arc::new(peer);
+    let census = if census_on {
+        let census = Census::start(data_dir.join("census"), Box::new(NoNetwork))
+            .map_err(|error| failed(format!("the census did not start: {error}")))?;
+        Some(Arc::new(census))
+    } else {
+        None
+    };
+    let app = App::new(
+        Arc::clone(&peer),
+        census.clone(),
+        config.cors_origins.clone(),
+        config.managed_label_libraries.clone(),
+        data_dir.join("access-tokens.json"),
+    );
+    let (stop, stopping) = watch::channel(false);
+    let local = Server::bind(
+        Arc::clone(&app),
+        Listener { requires_token: false },
+        &config.host,
+        config.port,
+        stopping.clone(),
+    )
+    .await
+    .map_err(|error| failed(format!("the API did not bind {}:{}: {error}", config.host, config.port)))?;
+    let index = index_dir
+        .map(|dir| format!(", index {}", dir.display()))
+        .unwrap_or_default();
+    println!(
+        "record-node listening on http://{}:{}/api (data {}{index}) after {:.1} s",
+        config.host,
+        local.address.port(),
+        data_dir.display(),
+        started.elapsed().as_secs_f64()
+    );
+
+    // A bind failure here leaves the loopback API serving.
+    let mut remote = None;
+    let mut watcher = None;
+    if let Some(listener) = &config.remote_listener {
+        match Server::bind(
+            Arc::clone(&app),
+            Listener { requires_token: true },
+            &listener.host,
+            listener.port,
+            stopping.clone(),
+        )
+        .await
+        {
+            Ok(server) => {
+                println!(
+                    "record-node remote listener on http://{}:{}/api (bearer token required, tokens {})",
+                    listener.host,
+                    server.address.port(),
+                    data_dir.join("access-tokens.json").display()
+                );
+                watcher = Some(app.watch_tokens());
+                remote = Some(server);
+            }
+            Err(error) => eprintln!(
+                "remote listener on {}:{} failed to start: {error}",
+                listener.host, listener.port
+            ),
+        }
+    }
+    let sampler = census.clone().map(|census| {
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_millis(SAMPLE_INTERVAL_MS));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                census.tick();
+            }
+        })
+    });
+
+    let signal_name = tokio::select! {
+        _ = terminate.recv() => "SIGTERM",
+        _ = interrupt.recv() => "SIGINT",
+    };
+    println!("{signal_name}: stopping");
+    if let Some(watcher) = watcher {
+        watcher.abort();
+    }
+    if let Some(sampler) = sampler {
+        sampler.abort();
+    }
+    app.close_sockets().await;
+    let _ = stop.send(true);
+    local.stopped().await;
+    if let Some(remote) = remote {
+        remote.stopped().await;
+    }
+    if let Some(census) = census {
+        census.stop();
+    }
+    drop(app);
+    // The last holder of the peer drops it here, releasing the lock.
+    drop(peer);
+    Ok(())
+}

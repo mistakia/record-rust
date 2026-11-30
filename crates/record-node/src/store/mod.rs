@@ -19,6 +19,7 @@ pub mod library_state;
 pub mod lock;
 pub mod peer_key;
 mod retired_pins;
+pub mod unixfs;
 
 use std::io;
 use std::path::{Path, PathBuf};
