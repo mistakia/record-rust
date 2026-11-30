@@ -13,6 +13,9 @@ env:
   # record-docs commit whose vectors (and later conformance suite) this repo is
   # held to. Bump it on purpose, as record-docs pins RECORD_NODE_COMMIT.
   RECORD_DOCS_COMMIT: 6933d0a956986e8c2cfca6f706cd280ab0063e46
+  # record-node commit the storage fixture was written by and the round trip
+  # hands the Rust writes back to (scripts/make-fixture-data-dir.mjs).
+  RECORD_NODE_COMMIT: 908a4fbc14ebb16c5e30bb9896b058318c62f59f
   CARGO_TERM_COLOR: always
   CARGO_BUILD_JOBS: 4
 
@@ -40,3 +43,31 @@ jobs:
         run: cargo test --workspace
         env:
           RECORD_DOCS_DIR: ${{ github.workspace }}/record-docs
+
+  round-trip:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out record-rust
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Check out record-node at the fixture's writer commit
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: mistakia/record-node
+          ref: ${{ env.RECORD_NODE_COMMIT }}
+          path: record-node
+      - name: Install bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.0
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.22.1
+      # dist/ is committed, so record-node needs its dependencies but no build.
+      - name: Install record-node dependencies
+        working-directory: record-node
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Rust writes, record-node serves them
+        run: node scripts/check-round-trip.mjs
+        env:
+          RECORD_NODE_DIR: ${{ github.workspace }}/record-node
