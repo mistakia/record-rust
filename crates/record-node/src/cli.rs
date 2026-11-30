@@ -205,6 +205,17 @@ fn run_token_command(arguments: &Arguments, config: &NodeConfig) -> Result<(), F
     }
 }
 
+/// Diagnostics on stderr, off unless `RUST_LOG` names what to show.
+fn init_tracing() {
+    if std::env::var_os("RUST_LOG").is_none() {
+        return;
+    }
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(std::io::stderr)
+        .try_init();
+}
+
 /// Run the command; the process exit status.
 pub fn main(arguments: impl IntoIterator<Item = OsString>) -> i32 {
     let arguments: Vec<String> = arguments
@@ -212,6 +223,7 @@ pub fn main(arguments: impl IntoIterator<Item = OsString>) -> i32 {
         .skip(1)
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect();
+    init_tracing();
     match run(&arguments) {
         Ok(()) => EXIT_OK,
         Err(failure) => {

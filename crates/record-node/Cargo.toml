@@ -30,6 +30,7 @@ rust-unixfs.workspace = true
 hex.workspace = true
 yamux.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
 rusqlite.workspace = true
 aes-gcm.workspace = true
 pbkdf2.workspace = true
