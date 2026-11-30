@@ -20,6 +20,7 @@ Rust implementation of the Record protocol. It is at the interop-spike stage: pr
 
 ## Commands
 
+- `. scripts/rust-env.sh` — put the pinned toolchain on PATH. Where cargo is absent (the fleet's Linux container hosts) it installs a hash-pinned rustup and the `rust-toolchain.toml` toolchain under `${XDG_CACHE_HOME:-$HOME/.cache}/record-rust`; on base-storage set `XDG_CACHE_HOME=/home/node/.cache/base/xdg` first so the install sits on the durable volume. It caps `CARGO_BUILD_JOBS` at 8 unless already set.
 - `cargo test --workspace` — unit and vector tests.
 - `scripts/run-interop-node.sh start --allow <peer a>,<peer b> [--relayed [--relay-delay-ms <ms>]]` — start a throwaway record-node (behind a local relay with `--relayed`) from the sibling `../record-node` checkout, seed it, and write `node.json`. `--relay-delay-ms 110` puts `scripts/throttle-proxy.py` on the relay leg, the high-RTT link that exercises the yamux window cap; the suite's `fetch-audio` then fails with any uncapped window.
 - `scripts/run-interop-suite.sh <node.json> <key dir>` — every live interop check, one PASS or FAIL line each. `record-interop --key-file <dir>/peer-a.key peer-id` prints a peer id to allowlist.
