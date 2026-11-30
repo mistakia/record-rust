@@ -186,11 +186,13 @@ impl State {
         library.insert("audio_size_bytes".into(), Value::from(totals.audio_size_bytes));
         library.insert("length".into(), Value::from(totals.put_count));
         library.insert("heads".into(), json!(heads));
+        let progress = self.board.progress(address);
+        let (done, total) = progress.map_or((length, length), |progress| (progress.progress, progress.total));
+        library.insert("replication_status".into(), json!({ "progress": done, "total": total }));
         library.insert(
-            "replication_status".into(),
-            json!({ "progress": length, "total": length }),
+            "is_replicating".into(),
+            Value::Bool(progress.is_some_and(|progress| progress.running && done < total)),
         );
-        library.insert("is_replicating".into(), Value::Bool(false));
         library.insert("connected".into(), Value::Bool(self.connected(address)));
         library.insert("is_loading_index".into(), Value::Bool(oplog.is_none()));
         library.insert("is_processing_index".into(), Value::Bool(false));
@@ -202,7 +204,7 @@ impl State {
         );
         library.insert("held_capability_ids".into(), json!(held));
         library.insert("replication_mode".into(), json!(mode.map(mode_name)));
-        library.insert("peer_ids".into(), Value::Array(Vec::new()));
+        library.insert("peer_ids".into(), json!(self.board.topic_peers(address)));
         Ok(Some(Value::Object(library)))
     }
 

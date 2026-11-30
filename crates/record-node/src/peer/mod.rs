@@ -8,11 +8,14 @@
 //! identity library on every call, never stored beside it (§4.8). A node
 //! with a network config keeps its peer key and each library's paused
 //! state; the node attaches its running swarm, which `GET /peers` and the
-//! settings' addresses read.
+//! settings' addresses read, and the replication engine above it, which the
+//! state notifies of every open, append, pause and unlink and which
+//! publishes progress, topic peers and verified announcements on the board.
 
 pub mod census;
 pub(crate) mod json;
 pub(crate) mod operations;
+pub(crate) mod replica;
 mod views;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +37,7 @@ use tokio::sync::broadcast;
 use crate::config::PeerConfig;
 use crate::index::{entry_pins, Indexes};
 use crate::net::NetworkHandle;
+use crate::replication::{Board, Notice, Replication};
 use crate::store::{DataDir, DataPaths, StoreError};
 
 pub use json::{ipld_to_json, json_to_ipld};
@@ -171,6 +175,9 @@ pub(crate) struct State {
     /// configured; `None` with the network off, where nothing replicates.
     pub(crate) paused: Option<BTreeSet<String>>,
     pub(crate) peer_id: String,
+    /// The replication engine's notices, once it runs.
+    pub(crate) notices: Option<tokio::sync::mpsc::UnboundedSender<Notice>>,
+    pub(crate) board: Arc<Board>,
 }
 
 pub struct Peer {
@@ -178,6 +185,7 @@ pub struct Peer {
     state: Mutex<State>,
     events: broadcast::Sender<Value>,
     network: OnceLock<Arc<NetworkHandle>>,
+    replication: OnceLock<Arc<Replication>>,
 }
 
 impl Peer {
@@ -204,6 +212,8 @@ impl Peer {
             libraries: BTreeMap::new(),
             paused: config.network.as_ref().map(|_| BTreeSet::new()),
             peer_id,
+            notices: None,
+            board: Arc::new(Board::default()),
         };
         for address in state.store.libraries.load().heads.keys() {
             if let Err(error) = state.open_library(address) {
@@ -218,6 +228,7 @@ impl Peer {
             state: Mutex::new(state),
             events,
             network: OnceLock::new(),
+            replication: OnceLock::new(),
         })
     }
 
@@ -238,6 +249,19 @@ impl Peer {
 
     pub fn network(&self) -> Option<&Arc<NetworkHandle>> {
         self.network.get()
+    }
+
+    /// Attach the running replication engine; the first attached stays.
+    pub fn attach_replication(&self, replication: Arc<Replication>) {
+        let _ = self.replication.set(replication);
+    }
+
+    pub fn replication(&self) -> Option<&Arc<Replication>> {
+        self.replication.get()
+    }
+
+    pub fn board(&self) -> Arc<Board> {
+        Arc::clone(&self.lock().board)
     }
 
     pub fn config(&self) -> &PeerConfig {
@@ -279,12 +303,13 @@ impl Peer {
         Value::Object(settings)
     }
 
-    /// The connected libp2p peers. `library_addresses` stays empty until
-    /// this node keeps the libraries peers announce.
+    /// The connected libp2p peers, each with the libraries its last
+    /// announcement named whose chain resolved (§5.3.4 step 5).
     pub fn peers(&self) -> Value {
         let Some(network) = self.network() else {
             return Value::Array(Vec::new());
         };
+        let board = self.board();
         network
             .peers()
             .into_iter()
@@ -293,7 +318,7 @@ impl Peer {
                     "peer_id": peer.peer_id.to_string(),
                     "multiaddrs": peer.multiaddrs.iter().map(ToString::to_string).collect::<Vec<_>>(),
                     "connected_at_ms": peer.connected_at_ms,
-                    "library_addresses": [],
+                    "library_addresses": board.announced_by(&peer.peer_id.to_string()),
                 })
             })
             .collect()
@@ -333,6 +358,7 @@ impl State {
         self.indexes.query.catch_up(&self.store.blocks, &oplog)?;
         self.indexes.pins.pin_library(&self.store.blocks, &oplog, |_| true)?;
         self.libraries.insert(address.to_owned(), oplog);
+        self.notify(Notice::Opened(address.to_owned()));
         Ok(())
     }
 
@@ -368,6 +394,7 @@ impl State {
             .pin_into(&store.blocks, &mut set, entry_pins(&store.blocks, &entry, |_| true))?;
         indexes.pins.record(address, &added)?;
         indexes.pins.settle(address)?;
+        self.notify(Notice::HeadsChanged(address.to_owned()));
         Ok(entry)
     }
 
@@ -604,7 +631,11 @@ impl State {
     /// Open a library, leaving it closed when its chain is not available.
     pub(crate) fn try_open_library(&mut self, address: &str) -> PeerResult<()> {
         match self.open_library(address) {
-            Ok(()) | Err(PeerError::Protocol(_)) => Ok(()),
+            Ok(()) => Ok(()),
+            Err(PeerError::Protocol(_)) => {
+                self.notify(Notice::Wanted(address.to_owned()));
+                Ok(())
+            }
             Err(error) => Err(error),
         }
     }
@@ -629,6 +660,7 @@ impl State {
             })?;
         }
         self.libraries.remove(address);
+        self.notify(Notice::Unlinked(address.to_owned()));
         self.indexes.query.remove_library(address)?;
         self.indexes.pins.clear(address)?;
         self.store.libraries.save_heads(address, None)?;

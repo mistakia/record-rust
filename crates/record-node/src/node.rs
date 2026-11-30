@@ -1,8 +1,9 @@
 //! The node's lifecycle (§8.4): open the peer, which locks the data
-//! directory first, start the libp2p swarm with the stored peer key when a
-//! network is configured, start the census when configured, serve the API on
-//! the loopback listener and the remote listener, and on SIGTERM or SIGINT
-//! stop the swarm, close the WebSockets, drain the listeners, write the
+//! directory first, start the libp2p swarm with the stored peer key and the
+//! replication engine above it when a network is configured, start the
+//! census when configured, serve the API on the loopback listener and the
+//! remote listener, and on SIGTERM or SIGINT stop the replication engine and
+//! then the swarm, close the WebSockets, drain the listeners, write the
 //! census's partial row and release the directory. Readiness is the first
 //! `GET /settings` answered.
 
@@ -44,7 +45,9 @@ pub async fn serve(config: NodeConfig) -> Result<(), Failure> {
                 .map_err(|error| failed(format!("the network did not start: {error}")))?;
             let network = Arc::new(network);
             peer.attach_network(Arc::clone(&network));
-            Some(network)
+            let replication = crate::replication::Replication::start(Arc::clone(&peer), Arc::clone(&network));
+            peer.attach_replication(Arc::clone(&replication));
+            Some((network, replication))
         }
         None => None,
     };
@@ -128,7 +131,8 @@ pub async fn serve(config: NodeConfig) -> Result<(), Failure> {
         _ = interrupt.recv() => "SIGINT",
     };
     println!("{signal_name}: stopping");
-    if let Some(network) = &network {
+    if let Some((network, replication)) = &network {
+        replication.stop().await;
         network.shutdown().await;
     }
     if let Some(watcher) = watcher {

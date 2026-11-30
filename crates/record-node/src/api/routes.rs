@@ -355,7 +355,10 @@ pub async fn route(app: &Arc<App>, request: ApiRequest) -> ApiResult {
         } else {
             StatusCode::NOT_FOUND
         }),
-        ["audio", cid] if method == Method::GET => audio(app, &request, cid),
+        ["audio", cid] if method == Method::GET => {
+            audio_from_peers(app, &request, cid).await;
+            audio(app, &request, cid)
+        }
         ["images"] if method == Method::POST => post_image(app, &request).await,
         ["images", cid] if method == Method::HEAD => {
             let local = app
@@ -364,7 +367,10 @@ pub async fn route(app: &Arc<App>, request: ApiRequest) -> ApiResult {
                 .is_some_and(|bytes| sniff_image(&bytes[..bytes.len().min(SNIFF_BYTES)]).is_some());
             empty(if local { StatusCode::OK } else { StatusCode::NOT_FOUND })
         }
-        ["images", cid] if method == Method::GET => image(app, cid),
+        ["images", cid] if method == Method::GET => {
+            image_from_peers(app, cid).await;
+            image(app, cid)
+        }
         ["resolve"] if get => resolve(app, &request).await,
         _ => Err(not_routed(&segments)),
     }
@@ -675,6 +681,54 @@ async fn post_image(app: &App, request: &ApiRequest) -> ApiResult {
     };
     let cid = app.peer.put_image(&bytes)?;
     status(StatusCode::CREATED, json!({ "cid": cid, "mime": mime }))
+}
+
+/// A blob not stored is fetched from peers before it is read: the blocks
+/// a range and the sniff need, within one request's wait budget, into the
+/// node's bounded cache, never pinned (§4.6.1, chapter 8 §8.6.5a).
+async fn audio_from_peers(app: &App, request: &ApiRequest, cid: &str) {
+    let Some(replication) = app.peer.replication() else {
+        return;
+    };
+    if app.peer.has_audio(cid) {
+        return;
+    }
+    let range_header = request
+        .headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    replication
+        .on_demand()
+        .fetch(&app.peer, cid, |size| {
+            let (start, end) = match byte_range(range_header.as_deref(), size) {
+                Ok(Some(range)) => range,
+                Ok(None) => (0, size.saturating_sub(1)),
+                Err(()) => return Vec::new(),
+            };
+            vec![0..size.min(SNIFF_BYTES as u64), start..end + 1]
+        })
+        .await;
+}
+
+async fn image_from_peers(app: &App, cid: &str) {
+    let Some(replication) = app.peer.replication() else {
+        return;
+    };
+    if app.peer.has_audio(cid) {
+        return;
+    }
+    replication
+        .on_demand()
+        .fetch(&app.peer, cid, |size| {
+            let whole = 0..size;
+            if size > IMAGE_MAX_BYTES as u64 {
+                Vec::new()
+            } else {
+                vec![whole]
+            }
+        })
+        .await;
 }
 
 fn image(app: &App, cid: &str) -> ApiResult {

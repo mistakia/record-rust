@@ -12,5 +12,6 @@ pub mod net;
 #[cfg(feature = "http_api")]
 mod node;
 pub mod peer;
+pub mod replication;
 pub mod resolver;
 pub mod store;

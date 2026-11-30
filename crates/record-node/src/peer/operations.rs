@@ -31,6 +31,7 @@ use super::json::json_to_ipld;
 use super::views::{capability_entries, describe_capability, mode_name, revocation_of};
 use super::{now_ms, write_refusal, Peer, PeerError, PeerResult, State};
 use crate::index::reads::ListTracks;
+use crate::replication::Notice;
 use crate::store::{identity_key, ReplicationMode, StoredPolicy};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -492,10 +493,14 @@ impl Peer {
         Ok(Self::api_profile(state.public_key(), profile.as_ref()))
     }
 
+    /// An own library's profile is the identity's; another library's is
+    /// the latest verified announced profile of its single-key owner
+    /// (§5.3.2).
     pub fn library_profile(&self, address: &str) -> PeerResult<Option<Value>> {
         let state = self.lock();
         if state.find_own(address)?.is_none() {
-            return Ok(None);
+            let announced = state.board.owner(address).and_then(|owner| state.board.profile(&owner));
+            return Ok(announced.map(|(hashed, record)| Self::api_profile(hashed.entry.key, Some(&record))));
         }
         let profile = state.identity_state()?.profile;
         Ok(Some(Self::api_profile(state.public_key(), profile.as_ref())))
@@ -651,6 +656,8 @@ impl Peer {
             alias,
         }))?;
         state.try_open_library(address)?;
+        // Linking gives the library a replication policy (§4.6.1).
+        state.notify(Notice::PolicyChanged(address.to_owned()));
         let library = state.require_library(address)?;
         let about = state.indexes.query.about_name(address)?;
         drop(state);
@@ -681,6 +688,7 @@ impl Peer {
         if let Some(paused) = &mut state.paused {
             paused.remove(address);
         }
+        state.notify(Notice::Resumed(address.to_owned()));
         drop(state);
         self.emit("library:connected", json!({ "library_address": address }));
         Ok(())
@@ -691,6 +699,7 @@ impl Peer {
         if let Some(paused) = &mut state.paused {
             paused.insert(address.to_owned());
         }
+        state.notify(Notice::Paused(address.to_owned()));
         drop(state);
         self.emit("library:disconnected", json!({ "library_address": address }));
         Ok(())
@@ -742,6 +751,7 @@ impl Peer {
                 }
             };
             state.store.libraries.save_policy(address, Some(policy))?;
+            state.notify(Notice::PolicyChanged(address.to_owned()));
         }
         let policy = self.replication_policy(address)?;
         self.emit(
