@@ -1,28 +1,32 @@
-//! URL resolution (§6.4.2 step 1), after record-resolver: the URL must be
-//! http(s), its host must resolve only to public addresses, and yt-dlp
-//! (`ytdlp_path`, else `YTDLP_PATH`, else `yt-dlp` on PATH) prints one JSON
-//! record per line, each reduced to a source pointer and its display fields.
-//! An input the resolver refuses is the caller's error; anything else is the
-//! resolver's failure, with its code.
-//!
-//! record-resolver also runs yt-dlp behind a loopback proxy that re-checks
-//! every connection's destination, so a name re-resolved to a private
-//! address mid-download is refused too; that proxy is ported with the rest of
-//! the resolver in the ingest phase.
+//! URL resolution (§6.4.2 step 1), ported from record-resolver: the URL must
+//! be http(s), its host must resolve only to public addresses, and yt-dlp
+//! (`binary_path`, else `YTDLP_PATH`, else `yt-dlp` on PATH) prints one JSON
+//! record per line, each reduced to a resolved entry. yt-dlp runs only
+//! through a guarded loopback proxy (`guarded_proxy`), so a redirect or an
+//! extractor fetch to a non-public host is refused too. An input the resolver
+//! refuses is the caller's error; anything else is the resolver's failure,
+//! with its code.
 
 pub mod destination;
+pub mod guarded_proxy;
+pub mod ytdlp;
 
-use std::process::Stdio;
+#[cfg(test)]
+mod tests;
+
 use std::time::Duration;
 
 use serde_json::{Map, Value};
-use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
-pub const FORMAT_SELECTOR: &str =
-    "bestaudio[ext=m4a][protocol~='^https?$']/bestaudio[protocol~='^https?$']/best[protocol~='^https?$']";
-const STDERR_LIMIT: usize = 8192;
+pub use destination::{
+    address_class, assert_public_addresses, assert_public_destination, guarded, guarded_lookup, ip_class,
+    system_lookup, AddressClass, GuardedLookup, LookupAll,
+};
+pub use guarded_proxy::{with_guarded_proxy, GuardedProxy};
+pub use ytdlp::{
+    build_ytdlp_args, check_ytdlp_version, dump_json, resolve_binary_path, YtdlpVersionCheck, DEFAULT_TIMEOUT,
+    FORMAT_SELECTOR, YTDLP_SHA256, YTDLP_VERSION,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResolverErrorCode {
@@ -59,18 +63,42 @@ impl ResolverErrorCode {
     }
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+/// A resolver failure: its code, a message, the URL it concerns, yt-dlp's
+/// stderr tail when yt-dlp ran, and the failure it relabels, if any.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
 #[error("{message}")]
 pub struct ResolverError {
     pub code: ResolverErrorCode,
     pub message: String,
+    pub url: Option<String>,
+    pub stderr: Option<String>,
+    pub cause: Option<Box<ResolverError>>,
+}
+
+impl ResolverError {
+    pub fn new(code: ResolverErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            url: None,
+            stderr: None,
+            cause: None,
+        }
+    }
+
+    pub fn with_url(mut self, url: Option<&str>) -> Self {
+        self.url = url.map(str::to_owned);
+        self
+    }
+
+    pub fn with_stderr(mut self, stderr: impl Into<String>) -> Self {
+        self.stderr = Some(stderr.into());
+        self
+    }
 }
 
 fn error(code: ResolverErrorCode, message: impl Into<String>) -> ResolverError {
-    ResolverError {
-        code,
-        message: message.into(),
-    }
+    ResolverError::new(code, message)
 }
 
 /// A non-empty http or https URL, trimmed.
@@ -79,13 +107,13 @@ pub fn validate_url(url: Option<&str>) -> Result<String, ResolverError> {
     if trimmed.is_empty() {
         return Err(error(ResolverErrorCode::MissingUrl, "missing url"));
     }
-    let parsed = url::Url::parse(trimmed)
-        .map_err(|_| error(ResolverErrorCode::InvalidUrl, format!("not a valid url: {trimmed}")))?;
+    let parsed = url::Url::parse(trimmed).map_err(|_| {
+        error(ResolverErrorCode::InvalidUrl, format!("not a valid url: {trimmed}")).with_url(Some(trimmed))
+    })?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return Err(error(
-            ResolverErrorCode::InvalidUrl,
-            format!("not an http(s) url: {trimmed}"),
-        ));
+        return Err(
+            error(ResolverErrorCode::InvalidUrl, format!("not an http(s) url: {trimmed}")).with_url(Some(trimmed)),
+        );
     }
     Ok(trimmed.to_owned())
 }
@@ -103,11 +131,37 @@ fn text_list(value: Option<&Value>) -> Option<String> {
     text(Some(&Value::from(items.join(", "))))
 }
 
-/// One yt-dlp record as a resolver entry: `extractor`, `id` and the direct
-/// `url` required, display fields when present. The streaming `url` and
-/// `http_headers` are for a download only and never reach the API.
+fn headers(value: Option<&Value>) -> Option<Map<String, Value>> {
+    let headers: Map<String, Value> = value?
+        .as_object()?
+        .iter()
+        .filter(|(_, value)| value.is_string())
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    (!headers.is_empty()).then_some(headers)
+}
+
+/// The persistable §2.4.2 fields, in order.
+pub const SPEC_FIELDS: [&str; 9] = [
+    "extractor",
+    "id",
+    "fulltitle",
+    "thumbnail",
+    "artist",
+    "alt_title",
+    "upload_date",
+    "webpage_url",
+    "duration",
+];
+
+/// One yt-dlp info object as a resolved entry: `extractor`, `id` and the
+/// direct `url` required, the display fields when present, and the
+/// download-only `ext` and string-valued `http_headers`. `None` when the
+/// object lacks the extractor, id or direct url. Absent fields are omitted.
 pub fn format_entry(raw: &Value) -> Option<Map<String, Value>> {
     let info = raw.as_object()?;
+    // `extractor` before `extractor_key`: it matches the legacy keys and the
+    // §2.4.2 examples ("youtube", "bandcamp").
     let extractor = text(info.get("extractor"))
         .or_else(|| text(info.get("extractor_key")))?
         .to_lowercase();
@@ -153,23 +207,20 @@ pub fn format_entry(raw: &Value) -> Option<Map<String, Value>> {
     {
         entry.insert("duration".into(), crate::index::reads::js_number(duration));
     }
+    if let Some(ext) = text(info.get("ext")) {
+        entry.insert("ext".into(), Value::from(ext));
+    }
+    if let Some(headers) = headers(info.get("http_headers")) {
+        entry.insert("http_headers".into(), Value::Object(headers));
+    }
     Some(entry)
 }
 
-/// The API ResolverEntry: the source pointer and display fields only.
+/// The persistable §2.4.2 entry. Copies only the spec fields, so the streaming
+/// url, the download headers and anything else ephemeral never reach the log.
 pub fn to_resolver_entry(entry: &Map<String, Value>) -> Map<String, Value> {
     let mut out = Map::new();
-    for field in [
-        "extractor",
-        "id",
-        "fulltitle",
-        "thumbnail",
-        "artist",
-        "alt_title",
-        "upload_date",
-        "webpage_url",
-        "duration",
-    ] {
+    for field in SPEC_FIELDS {
         if let Some(value) = entry.get(field) {
             out.insert(field.into(), value.clone());
         }
@@ -177,173 +228,92 @@ pub fn to_resolver_entry(entry: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
-pub fn ytdlp_args(url: &str) -> Vec<String> {
-    [
-        "--ignore-config",
-        "--dump-json",
-        "--no-warnings",
-        "--no-progress",
-        "--no-playlist",
-        "--format",
-        FORMAT_SELECTOR,
-        "--",
-        url,
-    ]
-    .iter()
-    .map(|arg| (*arg).to_owned())
-    .collect()
+/// How one resolution runs.
+#[derive(Clone)]
+pub struct ResolveOptions {
+    /// yt-dlp binary; `None` reads `YTDLP_PATH`, then `yt-dlp` on PATH, at
+    /// each resolution.
+    pub binary_path: Option<String>,
+    /// Kill yt-dlp after this long.
+    pub timeout: Duration,
+    /// Resolve every entry of a URL that names both an item and its playlist.
+    /// A URL that names only a playlist resolves to all its entries either way.
+    pub playlist: bool,
+    /// DNS lookup for the input URL's destination check; `None` is the system
+    /// resolver. yt-dlp's own connections always go through `guarded_lookup`.
+    pub lookup: Option<LookupAll>,
 }
 
-fn last_error_line(stderr: &str) -> String {
-    let lines: Vec<&str> = stderr.trim().lines().collect();
-    lines
+impl Default for ResolveOptions {
+    fn default() -> Self {
+        Self {
+            binary_path: None,
+            timeout: DEFAULT_TIMEOUT,
+            playlist: false,
+            lookup: None,
+        }
+    }
+}
+
+/// Resolves a URL to one entry per audio item it names (spec §6.4.2 step 1).
+/// Every entry carries a direct `url` for the download step; strip it with
+/// `to_resolver_entry` before persisting (§2.4.2). A URL whose host is not
+/// public is refused before yt-dlp runs, and yt-dlp connects only through a
+/// guarded proxy. The direct urls are not checked here: the caller that
+/// fetches one checks it, on every redirect hop, through `guarded_lookup`.
+pub async fn resolve_url(
+    url: Option<&str>,
+    options: &ResolveOptions,
+) -> Result<Vec<Map<String, Value>>, ResolverError> {
+    let valid_url = validate_url(url)?;
+    assert_public_destination(&valid_url, options.lookup.as_ref()).await?;
+    let target = valid_url.as_str();
+    let raw_entries = with_guarded_proxy(None, |proxy_url| async move {
+        dump_json(
+            target,
+            &proxy_url,
+            options.binary_path.as_deref(),
+            options.timeout,
+            options.playlist,
+        )
+        .await
+    })
+    .await?;
+    raw_entries
         .iter()
-        .rev()
-        .find(|line| line.starts_with("ERROR:"))
-        .or(lines.last())
-        .map(|line| (*line).to_owned())
-        .unwrap_or_default()
+        .enumerate()
+        .map(|(index, raw)| {
+            format_entry(raw).ok_or_else(|| {
+                error(
+                    ResolverErrorCode::YtdlpInvalidOutput,
+                    format!("yt-dlp entry {index} lacks an extractor, id or direct url"),
+                )
+                .with_url(Some(&valid_url))
+            })
+        })
+        .collect()
 }
 
+/// The resolver a node holds: its options, applied to every resolution.
 pub struct Resolver {
-    binary: String,
-    timeout: Duration,
+    options: ResolveOptions,
 }
 
 impl Resolver {
+    /// `ytdlp_path` of `None` falls back to `YTDLP_PATH`, then `yt-dlp`.
     pub fn new(ytdlp_path: Option<&str>) -> Self {
-        let binary = ytdlp_path
-            .map(str::to_owned)
-            .or_else(|| std::env::var("YTDLP_PATH").ok().filter(|path| !path.is_empty()))
-            .unwrap_or_else(|| "yt-dlp".to_owned());
-        Self {
-            binary,
-            timeout: DEFAULT_TIMEOUT,
-        }
+        Self::with_options(ResolveOptions {
+            binary_path: ytdlp_path.map(str::to_owned),
+            ..ResolveOptions::default()
+        })
+    }
+
+    pub fn with_options(options: ResolveOptions) -> Self {
+        Self { options }
     }
 
     /// Resolve a URL to its entries.
     pub async fn resolve(&self, url: Option<&str>) -> Result<Vec<Map<String, Value>>, ResolverError> {
-        let url = validate_url(url)?;
-        destination::assert_public_destination(&url).await?;
-        let raw = self.dump_json(&url).await?;
-        raw.iter()
-            .enumerate()
-            .map(|(index, raw)| {
-                format_entry(raw).ok_or_else(|| {
-                    error(
-                        ResolverErrorCode::YtdlpInvalidOutput,
-                        format!("yt-dlp entry {index} lacks an extractor, id or direct url"),
-                    )
-                })
-            })
-            .collect()
-    }
-
-    async fn dump_json(&self, url: &str) -> Result<Vec<Value>, ResolverError> {
-        let mut child = Command::new(&self.binary)
-            .args(ytdlp_args(url))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|spawn_error| match spawn_error.kind() {
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => error(
-                    ResolverErrorCode::YtdlpNotFound,
-                    format!("yt-dlp not runnable at {}: {spawn_error}", self.binary),
-                ),
-                _ => error(
-                    ResolverErrorCode::YtdlpFailed,
-                    format!("yt-dlp failed to start: {spawn_error}"),
-                ),
-            })?;
-        let mut stdout = child.stdout.take().expect("piped");
-        let mut stderr = child.stderr.take().expect("piped");
-        let run = async {
-            let mut out = Vec::new();
-            let mut err = Vec::new();
-            let (read_out, read_err, status) =
-                tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err), child.wait());
-            read_out.and(read_err).and(status).map(|status| (status, out, err))
-        };
-        let (status, out, err) = match tokio::time::timeout(self.timeout, run).await {
-            Err(_) => {
-                return Err(error(
-                    ResolverErrorCode::YtdlpTimeout,
-                    format!("yt-dlp did not finish within {}ms", self.timeout.as_millis()),
-                ))
-            }
-            Ok(Err(io_error)) => return Err(error(ResolverErrorCode::YtdlpFailed, io_error.to_string())),
-            Ok(Ok(result)) => result,
-        };
-        let stderr_text = String::from_utf8_lossy(&err);
-        let stderr_text = &stderr_text[stderr_text.len().saturating_sub(STDERR_LIMIT)..];
-        if !status.success() {
-            let reason = last_error_line(stderr_text);
-            if reason.starts_with("ERROR: Unsupported URL") {
-                return Err(error(
-                    ResolverErrorCode::UnsupportedUrl,
-                    format!("no extractor supports {url}"),
-                ));
-            }
-            let code = status
-                .code()
-                .map(|code| code.to_string())
-                .unwrap_or_else(|| "by signal".to_owned());
-            return Err(error(
-                ResolverErrorCode::YtdlpFailed,
-                format!("yt-dlp exited {code}: {reason}"),
-            ));
-        }
-        String::from_utf8_lossy(&out)
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| {
-                serde_json::from_str(line).map_err(|_| {
-                    error(
-                        ResolverErrorCode::YtdlpInvalidOutput,
-                        "yt-dlp printed a line that is not JSON",
-                    )
-                })
-            })
-            .collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn urls_must_be_http() {
-        assert_eq!(validate_url(None).unwrap_err().code, ResolverErrorCode::MissingUrl);
-        assert_eq!(
-            validate_url(Some("ftp://example.com/x")).unwrap_err().code,
-            ResolverErrorCode::InvalidUrl
-        );
-        assert_eq!(
-            validate_url(Some(" https://example.com/x ")).unwrap(),
-            "https://example.com/x"
-        );
-    }
-
-    #[test]
-    fn entries_need_extractor_id_and_url() {
-        let entry = format_entry(&json!({
-            "extractor": "Conformance", "id": "c1", "url": "http://x/stream", "title": "T", "duration": 5,
-            "http_headers": { "User-Agent": "x" }
-        }))
-        .unwrap();
-        let api = to_resolver_entry(&entry);
-        assert_eq!(
-            api,
-            json!({ "extractor": "conformance", "id": "c1", "fulltitle": "T", "duration": 5 })
-                .as_object()
-                .unwrap()
-                .clone()
-        );
-        assert!(format_entry(&json!({ "extractor": "x", "url": "http://x" })).is_none());
+        resolve_url(url, &self.options).await
     }
 }
