@@ -1,11 +1,7 @@
-//! libp2p networking: the transport profile record-node speaks,
-//! gossipsub with js-compatible message ids, bitswap block fetch, and
-//! index_only replication of a library.
+//! libp2p networking: the transport profile record-node speaks, gossipsub
+//! with js-compatible message ids, and the capped yamux muxer. Nothing
+//! drives a swarm yet; the behaviour and driver arrive with the swarm.
 
-pub mod files;
 pub mod gossip;
-pub mod identity;
-pub mod replication;
-pub mod session;
 pub mod transport;
 pub mod yamux;

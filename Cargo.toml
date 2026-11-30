@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/record-core", "crates/record-node", "crates/record-ffi", "crates/record-interop"]
+members = ["crates/record-core", "crates/record-node", "crates/record-ffi"]
 
 [workspace.package]
 edition = "2021"

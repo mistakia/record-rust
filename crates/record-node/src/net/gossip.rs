@@ -52,8 +52,8 @@ pub fn build_gossipsub(keypair: &Keypair) -> Result<gossipsub::Behaviour> {
 mod tests {
     use super::*;
 
-    /// Captured from a live exchange and recomputed by js `msgIdFnStrictSign`
-    /// (scripts/check-message-id.mjs).
+    /// Captured from a live exchange with a js peer and recomputed by js
+    /// `msgIdFnStrictSign`.
     #[test]
     fn strict_sign_message_id_matches_js() {
         let source: PeerId = "12D3KooWSa5aniKs5M5r2gdq3jKEBoYS94beA19SKJZK9EQfiwPt".parse().unwrap();
