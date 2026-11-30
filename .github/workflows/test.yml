@@ -15,7 +15,8 @@ env:
   RECORD_DOCS_COMMIT: 9501418989c9a2a46a2e413966fda512aa502a96
   # record-node commit the storage fixture was written by, the round trip
   # hands the Rust writes back to (scripts/make-fixture-data-dir.mjs), and
-  # whose cli/fetch-toolchain.sh supplies the conformance job's ffmpeg and fpcalc.
+  # whose cli/fetch-toolchain.sh supplies the pinned ffmpeg 9.1 and fpcalc
+  # 1.6.2 to the cargo job's audio pipeline smoke and the conformance job.
   RECORD_NODE_COMMIT: 908a4fbc14ebb16c5e30bb9896b058318c62f59f
   CARGO_TERM_COLOR: always
   CARGO_BUILD_JOBS: 4
@@ -32,6 +33,16 @@ jobs:
           repository: mistakia/record-docs
           ref: ${{ env.RECORD_DOCS_COMMIT }}
           path: record-docs
+      - name: Check out record-node for the toolchain script
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: mistakia/record-node
+          ref: ${{ env.RECORD_NODE_COMMIT }}
+          path: record-node
+      # record-node's tests/audio_pipeline.rs runs audio-pipeline-smoke.json
+      # with the pinned ffmpeg and fpcalc on PATH.
+      - name: Install pinned ffmpeg and fpcalc
+        run: sh record-node/cli/fetch-toolchain.sh "$RUNNER_TEMP/audio-tools" >> "$GITHUB_PATH"
       # The runner's rustup installs the channel and components that
       # rust-toolchain.toml names on first use.
       - name: Toolchain
@@ -74,9 +85,9 @@ jobs:
           RECORD_NODE_DIR: ${{ github.workspace }}/record-node
 
   # The record-docs conformance suite against the release binary, for the
-  # case files this phase has turned on. The network-dependent cases, and the
-  # chapter 7 operations only the ingest file sends, are listed in this one
-  # step; each goes when its phase lands.
+  # case files turned on so far. The network-dependent cases, and the one
+  # chapter 7 operation only the replication file sends, are listed in this
+  # one step; each goes when the networking phase lands.
   conformance:
     runs-on: ubuntu-latest
     steps:
@@ -115,12 +126,11 @@ jobs:
             # Reserves a relay circuit on a second loopback node running relay_server.
             '[node contract] config network.relay_address is accepted and a relayed node reserves on a loopback node running relay_server'
           )
-          # Chapter 7 operations only content-processing cases send; that
-          # file turns on with ingest, and these lines go with it.
+          # The chapter 7 operation only replication cases send (a reader
+          # checking it holds a replicated blob); it goes when that file
+          # turns on with the networking phase.
           deferred=(
-            '{"method":"POST","template":"/import/file"}'
             '{"method":"HEAD","template":"/audio/{cid}"}'
-            '{"method":"GET","template":"/audio/{cid}"}'
           )
           skip=()
           for title in "${excluded[@]}"; do
@@ -131,6 +141,7 @@ jobs:
           node --test --test-concurrency=1 "${skip[@]}" \
             cases/node-contract-conformance.test.mjs \
             cases/token-cli-conformance.test.mjs \
-            cases/http-api-conformance.test.mjs
+            cases/http-api-conformance.test.mjs \
+            cases/content-processing-conformance.test.mjs
           printf '%s\n' "${deferred[@]}" >> "$RECORD_CONFORMANCE_COVERAGE_FILE"
           node --test 'coverage/*.test.mjs'
