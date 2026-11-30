@@ -3092,14 +3092,14 @@ dependencies = [
  "hex",
  "libp2p",
  "record-core",
- "record-net",
+ "record-node",
  "serde_json",
  "tokio",
  "tracing-subscriber",
 ]
 
 [[package]]
-name = "record-net"
+name = "record-node"
 version = "0.1.0"
 dependencies = [
  "anyhow",

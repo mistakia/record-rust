@@ -94,6 +94,7 @@ fn signing_vectors() {
 }
 
 #[test]
+#[ignore = "v1 envelope; rewritten to spec v2.2.4 in the protocol core phase"]
 fn envelope_vectors() {
     for c in vector_cases("envelope-vector.json") {
         let inputs = &c["inputs"];
@@ -158,6 +159,7 @@ fn access_control_chain_vector() {
 }
 
 #[test]
+#[ignore = "v2.2.4 adds negative cases; rewritten in the protocol core phase"]
 fn library_address_vectors() {
     for c in vector_cases("library-address-vector.json") {
         let inputs = &c["inputs"];

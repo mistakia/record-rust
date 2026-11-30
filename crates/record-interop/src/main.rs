@@ -8,11 +8,11 @@ use libp2p::Multiaddr;
 use record_core::content_id::{parse_base58btc, to_base58btc};
 use record_core::message::ReplicationMessage;
 use record_core::unixfs::import_file;
-use record_net::files::fetch_file;
-use record_net::gossip::strict_sign_message_id;
-use record_net::identity::load_or_create_peer_key;
-use record_net::replication::{replicate_index_only, ReplicationOptions};
-use record_net::session::{GossipMessage, Session};
+use record_node::net::files::fetch_file;
+use record_node::net::gossip::strict_sign_message_id;
+use record_node::net::identity::load_or_create_peer_key;
+use record_node::net::replication::{replicate_index_only, ReplicationOptions};
+use record_node::net::session::{GossipMessage, Session};
 use std::path::PathBuf;
 use std::time::Duration;
 

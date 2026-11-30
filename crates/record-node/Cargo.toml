@@ -1,10 +1,19 @@
 [package]
-name = "record-net"
+name = "record-node"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Record libp2p networking: transport, gossipsub, heads exchange, bitswap, index_only replication"
+description = "Record node: storage, HTTP API, ingest, libp2p networking and replication"
+
+[[bin]]
+name = "record-node"
+path = "src/main.rs"
+
+[features]
+default = ["http_api", "ingest"]
+http_api = []
+ingest = []
 
 [dependencies]
 record-core.workspace = true

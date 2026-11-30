@@ -2,7 +2,7 @@
 //! until its condition holds or its deadline passes, buffering the events
 //! other methods consume.
 
-use crate::{gossip, transport};
+use crate::net::{gossip, transport};
 use anyhow::{anyhow, bail, Context, Result};
 use beetswap::QueryId;
 use blockstore::InMemoryBlockstore;

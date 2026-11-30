@@ -1,7 +1,7 @@
 //! Fetch a UnixFS file (raw leaf or balanced dag-pb) over bitswap and
 //! reassemble its bytes.
 
-use crate::session::{Session, MAX_BLOCKS_PER_FETCH};
+use crate::net::session::{Session, MAX_BLOCKS_PER_FETCH};
 use anyhow::{anyhow, Result};
 use record_core::content_id::{DAG_PB_CODEC, RAW_CODEC};
 use record_core::Cid;

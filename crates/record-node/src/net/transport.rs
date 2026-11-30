@@ -32,7 +32,7 @@ pub fn build_transport(
         .and_then(move |socket, _| PnetConfig::new(psk).handshake(socket))
         .upgrade(Version::V1Lazy)
         .authenticate(noise::Config::new(keypair)?)
-        .multiplex(crate::yamux::Config::default())
+        .multiplex(crate::net::yamux::Config::default())
         .timeout(Duration::from_secs(30))
         .map(|(peer_id, muxer), _| (peer_id, StreamMuxerBox::new(muxer)))
         .boxed();

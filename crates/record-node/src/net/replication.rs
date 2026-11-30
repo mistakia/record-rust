@@ -3,7 +3,7 @@
 //! walk the log through `next` and `refs`, fetching every signed entry and
 //! each PUT envelope's payload block, but no audio, artwork or avatars.
 
-use crate::session::{Session, MAX_BLOCKS_PER_FETCH};
+use crate::net::session::{Session, MAX_BLOCKS_PER_FETCH};
 use anyhow::{bail, Context, Result};
 use libp2p::PeerId;
 use record_core::access_control::{parse_library_address, AccessControllerWrapper, Manifest, WriteList};

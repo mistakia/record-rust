@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/record-core", "crates/record-net", "crates/record-ffi", "crates/record-interop"]
+members = ["crates/record-core", "crates/record-node", "crates/record-ffi", "crates/record-interop"]
 
 [workspace.package]
 edition = "2021"
@@ -9,11 +9,11 @@ license = "MIT"
 
 [workspace.dependencies]
 record-core = { path = "crates/record-core" }
-record-net = { path = "crates/record-net" }
+record-node = { path = "crates/record-node" }
 # libp2p stays on 0.56 because beetswap 0.5 links only against it (libp2p-swarm 0.47).
 libp2p = { version = "0.56", default-features = false }
 beetswap = "0.5"
-# 0.13 only: record-net wraps it directly to cap the stream window (crates/record-net/src/yamux.rs).
+# 0.13 only: record-node wraps it directly to cap the stream window (crates/record-node/src/net/yamux.rs).
 yamux = "0.13"
 blockstore = "0.8"
 cid = "0.11"

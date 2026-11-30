@@ -1,4 +1,4 @@
-//! Record libp2p networking: the transport profile record-node speaks,
+//! libp2p networking: the transport profile record-node speaks,
 //! gossipsub with js-compatible message ids, bitswap block fetch, and
 //! index_only replication of a library.
 
