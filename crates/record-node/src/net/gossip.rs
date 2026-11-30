@@ -7,6 +7,9 @@
 //! up to 4 MiB per RPC with no separate control-message limit, while
 //! gossipsub 0.50's 16 KiB default would refuse a hello that subscribes to
 //! many topics and cut the peer off (rust-libp2p issues 6667, 6668).
+//! Each connection's subscriptions wait for the remote's first RPC
+//! ([`InboundFirst`]), so a js peer can deliver the announcement it
+//! answers them with.
 
 use anyhow::{anyhow, Result};
 use libp2p::gossipsub::{
@@ -16,12 +19,14 @@ use libp2p::identity::Keypair;
 use libp2p::multihash::Multihash;
 use libp2p::PeerId;
 
+use crate::net::inbound_first::InboundFirst;
+
 /// The largest RPC js gossipsub reads (it-length-prefixed's 4 MiB
 /// `MAX_DATA_LENGTH`); Record messages themselves are at most 256 KiB.
 pub const MAX_TRANSMIT_BYTES: usize = 4 * 1024 * 1024;
 
 /// Gossipsub with every topic allowed.
-pub type Gossipsub = gossipsub::Behaviour<IdentityTransform, AllowAllSubscriptionFilter>;
+pub type Gossipsub = InboundFirst;
 /// Multihash code of an identity multihash, which inlines an Ed25519 or
 /// secp256k1 public key in its peer id.
 const IDENTITY_MULTIHASH_CODE: u64 = 0x00;
@@ -57,12 +62,13 @@ pub fn build_gossipsub(keypair: &Keypair) -> Result<Gossipsub> {
         .flood_publish(true)
         .build()
         .map_err(|error| anyhow!("gossipsub config: {error}"))?;
-    Gossipsub::new_with_subscription_filter_and_transform(
+    gossipsub::Behaviour::new_with_subscription_filter_and_transform(
         MessageAuthenticity::Signed(keypair.clone()),
         config,
         AllowAllSubscriptionFilter {},
         IdentityTransform,
     )
+    .map(InboundFirst::new)
     .map_err(|error| anyhow!("gossipsub: {error}"))
 }
 

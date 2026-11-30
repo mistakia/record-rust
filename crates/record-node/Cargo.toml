@@ -26,6 +26,8 @@ serde_json.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 futures.workspace = true
+# The framing rust-gossipsub 0.50 puts on its streams (src/net/inbound_first.rs).
+asynchronous-codec = "0.7"
 rust-unixfs.workspace = true
 hex.workspace = true
 yamux.workspace = true

@@ -10,6 +10,7 @@ pub mod blockstore;
 pub mod driver;
 pub mod gate;
 pub mod gossip;
+pub mod inbound_first;
 pub mod rendezvous;
 pub mod tor;
 pub mod transport;
