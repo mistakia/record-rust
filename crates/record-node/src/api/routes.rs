@@ -73,21 +73,6 @@ fn assert_uri(field: &str, value: &str) -> Result<(), ApiError> {
         .map_err(|_| ApiError::validation(field, "must match format \"uri\""))
 }
 
-fn random_uuid() -> String {
-    let mut bytes: [u8; 16] = rand::random();
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let text = hex::encode(bytes);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &text[0..8],
-        &text[8..12],
-        &text[12..16],
-        &text[16..20],
-        &text[20..32]
-    )
-}
-
 pub async fn route(app: &Arc<App>, request: ApiRequest) -> ApiResult {
     let segments: Vec<&str> = request.segments.iter().map(String::as_str).collect();
     let method = request.method.clone();
@@ -284,9 +269,7 @@ pub async fn route(app: &Arc<App>, request: ApiRequest) -> ApiResult {
             let fields = Fields(&body);
             let library_address = fields.string("library_address")?;
             let capability_id = fields.string("capability_id")?;
-            ok(app
-                .peer
-                .rederive_track(id, library_address.as_deref(), capability_id.as_deref())?)
+            rederive(app, id, library_address, capability_id).await
         }
         ["tracks", id, "tags"] if method == Method::PATCH => {
             path_track_id(id)?;
@@ -366,7 +349,6 @@ pub async fn route(app: &Arc<App>, request: ApiRequest) -> ApiResult {
                 .change_labels(track_id, &change, library_address, request.query_one("capability_id"))?)
         }
         ["tags", "batch"] if method == Method::POST => label_batch(app, &request),
-        ["import", "file"] if method == Method::POST => import_files(app, &request).await,
         ["import", "url"] if method == Method::POST => import_url(app, &request).await,
         ["audio", cid] if method == Method::HEAD => empty(if app.peer.has_audio(cid) {
             StatusCode::OK
@@ -759,7 +741,7 @@ fn byte_range(header: Option<&str>, size: u64) -> Result<Option<(u64, u64)>, ()>
     Ok((combined.len() == 1).then(|| combined[0]))
 }
 
-fn audio(app: &App, request: &ApiRequest, cid: &str) -> ApiResult {
+fn audio(app: &Arc<App>, request: &ApiRequest, cid: &str) -> ApiResult {
     let not_found = || ApiError::not_found(format!("not available locally or from peers: {cid}"));
     let Some(size) = app.peer.blob_size(cid) else {
         return Err(not_found());
@@ -783,20 +765,22 @@ fn audio(app: &App, request: &ApiRequest, cid: &str) -> ApiResult {
         .ok_or_else(not_found)?;
     let mime = sniff_audio(&head).unwrap_or("application/octet-stream");
     let (start, end) = range.unwrap_or((0, size.saturating_sub(1)));
-    let bytes = if size == 0 {
-        Vec::new()
+    let body = if size == 0 {
+        Body::empty()
     } else {
-        app.peer.read_range(cid, start..end + 1).ok_or_else(not_found)?
+        super::audio::range_body(&app.peer, cid, start, end + 1).ok_or_else(not_found)?
     };
-    let mut response = Response::new(Body::from(bytes));
+    let mut response = Response::new(body);
     *response.status_mut() = if range.is_some() {
         StatusCode::PARTIAL_CONTENT
     } else {
         StatusCode::OK
     };
+    let length = if size == 0 { 0 } else { end - start + 1 };
     let headers = response.headers_mut();
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     if range.is_some() {
         if let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{size}")) {
             headers.insert(header::CONTENT_RANGE, value);
@@ -805,59 +789,103 @@ fn audio(app: &App, request: &ApiRequest, cid: &str) -> ApiResult {
     Ok(response)
 }
 
-fn import_events(app: &App, import_id: &str, source: &str, file_paths: Vec<String>) {
-    let count = file_paths.len();
-    app.peer.emit(
-        "import:starting",
-        json!({ "import_id": import_id, "source": source, "file_count": count }),
-    );
-    for file_path in file_paths {
-        app.peer.emit(
-            "import:error",
-            json!({
-                "import_id": import_id,
-                "file_path": file_path,
-                "error": { "error": { "code": "INTERNAL_ERROR", "message": "toolchain_unavailable: ingest is unavailable on this node" } },
-            }),
-        );
-    }
-    app.peer.emit(
-        "import:finished",
-        json!({ "import_id": import_id, "track_count": 0, "error_count": count }),
-    );
+/// A file part's extension as uploaded, kept so the ingest tools can tell
+/// the container; only a short alphanumeric one is kept.
+fn upload_extension(file_name: &str) -> String {
+    std::path::Path::new(file_name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .filter(|extension| {
+            !extension.is_empty() && extension.len() <= 16 && extension.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+        .map(|extension| format!(".{extension}"))
+        .unwrap_or_default()
 }
 
-/// `POST /import/file`: the target is checked and the files accepted, then
-/// each ends in `import:error`, since this node runs no ingest yet.
-async fn import_files(app: &App, request: &ApiRequest) -> ApiResult {
-    let parts = multipart_parts(request).await?;
-    let field = |wanted: &str| {
-        parts
-            .iter()
-            .find(|(name, file_name, _)| name == wanted && file_name.is_none())
-            .map(|(_, _, bytes)| String::from_utf8_lossy(bytes).into_owned())
-            .filter(|value| !value.is_empty())
-    };
-    let files: Vec<String> = parts
-        .iter()
-        .filter(|(name, file_name, _)| name == "files" && file_name.is_some())
-        .map(|(_, file_name, _)| file_name.clone().unwrap_or_default())
-        .collect();
-    if files.is_empty() {
-        return Err(ApiError::validation(
-            "/body/files",
-            "must have required property 'files'",
-        ));
+/// `POST /import/file`: each `files` part is written to its own temporary
+/// file as it arrives, with no size limit and nothing held in memory, then
+/// the target is checked and the files handed to ingest, which owns them
+/// from then on. Until then they are this request's to remove.
+#[cfg(feature = "ingest")]
+pub async fn import_files(app: &Arc<App>, headers: &axum::http::HeaderMap, body: Body) -> ApiResult {
+    let mut uploads: Vec<crate::ingest::Upload> = Vec::new();
+    let result = buffer_uploads(headers, body, &mut uploads).await;
+    let accepted = result.and_then(|(fields, count)| {
+        if count == 0 {
+            return Err(ApiError::validation(
+                "/body/files",
+                "must have required property 'files'",
+            ));
+        }
+        let field = |name: &str| fields.get(name).filter(|value| !value.is_empty()).cloned();
+        let target = crate::ingest::Target {
+            library_address: field("library_address"),
+            capability_id: field("capability_id"),
+        };
+        let import_id = app.ingest.import_files(std::mem::take(&mut uploads), target)?;
+        Ok((import_id, count))
+    });
+    match accepted {
+        Ok((import_id, count)) => status(
+            StatusCode::ACCEPTED,
+            json!({ "import_id": import_id, "file_count": count }),
+        ),
+        Err(error) => {
+            for upload in &uploads {
+                let _ = tokio::fs::remove_file(&upload.path).await;
+            }
+            Err(error)
+        }
     }
-    app.peer
-        .check_import_target(field("library_address").as_deref(), field("capability_id").as_deref())?;
-    let import_id = random_uuid();
-    let count = files.len();
-    import_events(app, &import_id, "file", files);
-    status(
-        StatusCode::ACCEPTED,
-        json!({ "import_id": import_id, "file_count": count }),
-    )
+}
+
+#[cfg(feature = "ingest")]
+async fn buffer_uploads(
+    headers: &axum::http::HeaderMap,
+    body: Body,
+    uploads: &mut Vec<crate::ingest::Upload>,
+) -> Result<(std::collections::BTreeMap<String, String>, usize), ApiError> {
+    use tokio::io::AsyncWriteExt;
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let boundary = multer::parse_boundary(content_type)
+        .map_err(|_| ApiError::validation("/body", "must be multipart/form-data"))?;
+    let mut multipart = multer::Multipart::new(body.into_data_stream(), boundary);
+    let invalid = |error: multer::Error| ApiError::validation("/body", error.to_string());
+    let io = |error: std::io::Error| ApiError::from(crate::peer::PeerError::Internal(error.to_string()));
+    let mut fields = std::collections::BTreeMap::new();
+    while let Some(mut field) = multipart.next_field().await.map_err(invalid)? {
+        let name = field.name().unwrap_or_default().to_owned();
+        match field.file_name().map(str::to_owned) {
+            Some(file_name) if name == "files" => {
+                let path = std::env::temp_dir().join(format!(
+                    "record-upload-{:032x}{}",
+                    rand::random::<u128>(),
+                    upload_extension(&file_name)
+                ));
+                let mut file = tokio::fs::File::create(&path).await.map_err(io)?;
+                uploads.push(crate::ingest::Upload { path });
+                while let Some(chunk) = field.chunk().await.map_err(invalid)? {
+                    file.write_all(&chunk).await.map_err(io)?;
+                }
+                file.flush().await.map_err(io)?;
+            }
+            Some(_) => while field.chunk().await.map_err(invalid)?.is_some() {},
+            None => {
+                let value = field.text().await.map_err(invalid)?;
+                fields.insert(name, value);
+            }
+        }
+    }
+    let count = uploads.len();
+    Ok((fields, count))
+}
+
+#[cfg(not(feature = "ingest"))]
+pub async fn import_files(_app: &Arc<App>, _headers: &axum::http::HeaderMap, _body: Body) -> ApiResult {
+    Err(crate::peer::PeerError::Internal("this node is built without ingest".to_owned()).into())
 }
 
 async fn import_url(app: &App, request: &ApiRequest) -> ApiResult {
@@ -873,9 +901,61 @@ async fn import_url(app: &App, request: &ApiRequest) -> ApiResult {
     if entries.is_empty() {
         return Err(PeerError::Invalid(format!("no source found at {url}")).into());
     }
-    let import_id = random_uuid();
-    import_events(app, &import_id, "url", entries.iter().map(|_| url.clone()).collect());
+    accept_sources(app, &url, &entries, library_address, capability_id)
+}
+
+#[cfg(feature = "ingest")]
+fn accept_sources(
+    app: &App,
+    url: &str,
+    entries: &[serde_json::Map<String, Value>],
+    library_address: Option<String>,
+    capability_id: Option<String>,
+) -> ApiResult {
+    let sources = entries
+        .iter()
+        .map(crate::ingest::ResolvedSource::from_record)
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| PeerError::Internal("a resolved source has no streaming url".to_owned()))?;
+    let target = crate::ingest::Target {
+        library_address,
+        capability_id,
+    };
+    let import_id = app.ingest.import_sources(url, sources, target)?;
     status(StatusCode::ACCEPTED, json!({ "import_id": import_id }))
+}
+
+#[cfg(not(feature = "ingest"))]
+fn accept_sources(
+    _app: &App,
+    _url: &str,
+    _entries: &[serde_json::Map<String, Value>],
+    _library_address: Option<String>,
+    _capability_id: Option<String>,
+) -> ApiResult {
+    Err(PeerError::Internal("this node is built without ingest".to_owned()).into())
+}
+
+/// `POST /tracks/{id}/rederive` (§6.4.4).
+async fn rederive(
+    app: &App,
+    track_id: &str,
+    library_address: Option<String>,
+    capability_id: Option<String>,
+) -> ApiResult {
+    #[cfg(feature = "ingest")]
+    {
+        let target = crate::ingest::Target {
+            library_address,
+            capability_id,
+        };
+        ok(app.ingest.rederive(track_id, target).await?)
+    }
+    #[cfg(not(feature = "ingest"))]
+    {
+        let _ = (app, track_id, library_address, capability_id);
+        Err(PeerError::Internal("this node is built without ingest".to_owned()).into())
+    }
 }
 
 async fn resolve(app: &App, request: &ApiRequest) -> ApiResult {

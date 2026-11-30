@@ -124,16 +124,20 @@ fn every_vector_file_has_a_test() {
         "signing-vector.json",
         "unixfs-vector.json",
     ];
-    // The ingest phase runs the audio pipeline smoke with ffmpeg and fpcalc.
-    let deferred = ["audio-pipeline-smoke.json"];
+    // Needs ffmpeg and fpcalc, so record-node's tests/audio_pipeline.rs runs it.
+    let elsewhere = ["audio-pipeline-smoke.json"];
     let present: BTreeSet<String> = std::fs::read_dir(vectors_dir())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| name.ends_with(".json"))
         .collect();
-    let known: BTreeSet<String> = covered.iter().chain(&deferred).map(|name| (*name).to_owned()).collect();
+    let known: BTreeSet<String> = covered
+        .iter()
+        .chain(&elsewhere)
+        .map(|name| (*name).to_owned())
+        .collect();
     assert_eq!(present, known, "vector files and tests differ");
-    for name in deferred {
+    for name in elsewhere {
         assert!(!vector_cases(name).is_empty());
     }
 }

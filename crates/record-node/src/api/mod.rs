@@ -6,6 +6,7 @@
 //! library's token writes it on either. Routing is by decoded path segment,
 //! so a library address travels percent-encoded as one segment.
 
+mod audio;
 mod error;
 mod request;
 mod routes;
@@ -46,6 +47,8 @@ pub struct App {
     pub resolver: Resolver,
     pub cors_origins: Vec<String>,
     pub managed_label_libraries: BTreeMap<String, String>,
+    #[cfg(feature = "ingest")]
+    pub ingest: Arc<crate::ingest::Ingest>,
     tokens: tokens::Tokens,
     clients: websocket::Clients,
 }
@@ -59,12 +62,25 @@ impl App {
         tokens_path: std::path::PathBuf,
     ) -> Arc<Self> {
         let resolver = Resolver::new(peer.config().ytdlp_path.as_deref());
+        #[cfg(feature = "ingest")]
+        let ingest = {
+            let ingest = crate::ingest::Ingest::new(Arc::clone(&peer));
+            // The toolchain preflight runs at start, so a missing or unpinned
+            // tool is reported then, not at the first import.
+            let preflight = Arc::clone(&ingest);
+            tokio::spawn(async move {
+                let _ = preflight.toolchain().await;
+            });
+            ingest
+        };
         Arc::new(Self {
             peer,
             census,
             resolver,
             cors_origins,
             managed_label_libraries,
+            #[cfg(feature = "ingest")]
+            ingest,
             tokens: tokens::Tokens::new(tokens_path),
             clients: websocket::Clients::default(),
         })
@@ -214,6 +230,13 @@ async fn dispatch(app: &Arc<App>, listener: Listener, request: Request) -> Respo
         })
         .unwrap_or_default();
     let (parts, body) = request.into_parts();
+    // An import's uploads stream to disk, so they bypass the body limit.
+    if parts.method == Method::POST && segments == ["import", "file"] {
+        return with_cache_control(match routes::import_files(app, &parts.headers, body).await {
+            Ok(response) => response,
+            Err(error) => error.into_response(),
+        });
+    }
     let body = match to_bytes(body, BODY_LIMIT).await {
         Ok(body) => body,
         Err(_) => return ApiError::new(413, "VALIDATION_ERROR", "the request body is too large").into_response(),
@@ -226,10 +249,13 @@ async fn dispatch(app: &Arc<App>, listener: Listener, request: Request) -> Respo
         body,
         token_id,
     };
-    let mut response = match routes::route(app, api_request).await {
+    with_cache_control(match routes::route(app, api_request).await {
         Ok(response) => response,
         Err(error) => error.into_response(),
-    };
+    })
+}
+
+fn with_cache_control(mut response: Response) -> Response {
     if !response.headers().contains_key(header::CACHE_CONTROL) {
         response.headers_mut().insert(
             header::CACHE_CONTROL,

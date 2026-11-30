@@ -51,6 +51,9 @@ multer = "3"
 percent-encoding = "2"
 url = "2"
 hmac = "0.12"
+# The URL ingest download (record-node feature ingest): each hop resolved through the
+# resolver's destination guard, rustls with the webpki roots, no system TLS.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream"] }
 
 # Every published core2 release is yanked, and multihash-codetable 0.1 (pulled in by
 # beetswap 0.5) still requires core2 0.4. Pin the upstream source at its 0.4.0 commit.

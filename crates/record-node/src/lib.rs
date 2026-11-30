@@ -6,6 +6,8 @@ pub mod api;
 pub mod cli;
 pub mod config;
 pub mod index;
+#[cfg(feature = "ingest")]
+pub mod ingest;
 pub mod net;
 #[cfg(feature = "http_api")]
 mod node;

@@ -13,7 +13,7 @@ path = "src/main.rs"
 [features]
 default = ["http_api", "ingest"]
 http_api = ["dep:axum", "dep:multer"]
-ingest = []
+ingest = ["dep:reqwest", "dep:tempfile"]
 
 [dependencies]
 record-core.workspace = true
@@ -50,6 +50,8 @@ percent-encoding.workspace = true
 url.workspace = true
 hmac.workspace = true
 unicode-normalization.workspace = true
+reqwest = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
 cid.workspace = true

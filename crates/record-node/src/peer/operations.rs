@@ -34,15 +34,15 @@ use crate::index::reads::ListTracks;
 use crate::store::{identity_key, ReplicationMode, StoredPolicy};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum WriteKind {
+pub(crate) enum WriteKind {
     Label,
     About,
     Track,
 }
 
-struct WriteTarget {
-    address: String,
-    capability_id: Option<String>,
+pub(crate) struct WriteTarget {
+    pub(crate) address: String,
+    pub(crate) capability_id: Option<String>,
 }
 
 /// A label change (`PATCH /tracks/{id}/tags`): `set` excludes the others.
@@ -175,7 +175,7 @@ fn marshal_key(data: &[u8]) -> String {
 }
 
 impl State {
-    fn resolve_write_target(
+    pub(crate) fn resolve_write_target(
         &self,
         library_address: Option<&str>,
         capability_id: Option<&str>,
@@ -357,7 +357,7 @@ impl State {
         Ok(track.unwrap_or_else(|| peer_track_labels(track_id, tags)))
     }
 
-    fn library_track(&self, address: &str, track_id: &str) -> PeerResult<Value> {
+    pub(crate) fn library_track(&self, address: &str, track_id: &str) -> PeerResult<Value> {
         let own = self.own_recordstore_addresses()?;
         let scope = [address.to_owned()];
         let labels = self.default_label_libraries(Some(&scope))?;
@@ -369,14 +369,14 @@ impl State {
             .ok_or_else(|| PeerError::NotFound(format!("not in {address}: {track_id}")))
     }
 
-    fn live_envelope(&self, address: &str, track_id: &str) -> PeerResult<Envelope> {
+    pub(crate) fn live_envelope(&self, address: &str, track_id: &str) -> PeerResult<Envelope> {
         match self.oplog(address)?.live_entry(track_id).map(|entry| &entry.operation) {
             Some(Operation::Track { envelope, .. }) => Ok(envelope.clone()),
             _ => Err(PeerError::NotFound(format!("not in {address}: {track_id}"))),
         }
     }
 
-    fn stored_content(&self, envelope: &Envelope, track_id: &str) -> PeerResult<Ipld> {
+    pub(crate) fn stored_content(&self, envelope: &Envelope, track_id: &str) -> PeerResult<Ipld> {
         let bytes = self.store.blocks.get(&envelope.content)?.ok_or_else(|| {
             PeerError::Conflict(format!("the content payload of {track_id} is not stored on this node"))
         })?;
@@ -385,7 +385,7 @@ impl State {
         Ok(content)
     }
 
-    fn put_track_payload(&mut self, target: &WriteTarget, track_id: &str, content: &Ipld) -> PeerResult<()> {
+    pub(crate) fn put_track_payload(&mut self, target: &WriteTarget, track_id: &str, content: &Ipld) -> PeerResult<()> {
         validate_track_content(content).map_err(PeerError::Protocol)?;
         let bytes = encode_ipld(content);
         record_core::bounds::assert_payload_size(&bytes).map_err(PeerError::Protocol)?;
@@ -1060,30 +1060,6 @@ impl Peer {
             state.put_track_payload(&target, track_id, &content)?;
         }
         state.library_track(&target.address, track_id)
-    }
-
-    /// Audio re-derivation (§6.4.4) needs the ingest toolchain, which this
-    /// node does not run yet: a held track is answered with an internal
-    /// error, as record-node answers it without a toolchain.
-    pub fn rederive_track(
-        &self,
-        track_id: &str,
-        library_address: Option<&str>,
-        capability_id: Option<&str>,
-    ) -> PeerResult<Value> {
-        let state = self.lock();
-        let target = state.resolve_write_target(library_address, capability_id, WriteKind::Track)?;
-        let envelope = state.live_envelope(&target.address, track_id)?;
-        let content = state.stored_content(&envelope, track_id)?;
-        let hash = as_map(&content)
-            .and_then(|content| str_field(content, "hash"))
-            .unwrap_or_default();
-        if !state.has_blob(hash) {
-            return Err(PeerError::Conflict(format!(
-                "the audio blob of {track_id} is not stored on this node"
-            )));
-        }
-        Err(PeerError::Internal("ingest is unavailable on this node".to_owned()))
     }
 
     pub fn remove_track(&self, track_id: &str, library_address: Option<&str>) -> PeerResult<()> {

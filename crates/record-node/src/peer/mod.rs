@@ -10,8 +10,8 @@
 //! each library's paused state, and lists no peers.
 
 pub mod census;
-mod json;
-mod operations;
+pub(crate) mod json;
+pub(crate) mod operations;
 mod views;
 
 use std::collections::{BTreeMap, BTreeSet};
