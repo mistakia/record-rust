@@ -37,6 +37,14 @@ futures = "0.3"
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# The pin and query indexes; bundled so FTS5 (the trigram track search) is always built in.
+rusqlite = { version = "0.37", features = ["bundled"] }
+# The libp2p keychain's peer key at rest: PBKDF2-SHA256 into AES-128-GCM.
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+indexmap = { version = "2", features = ["serde"] }
+rand = "0.8"
+tempfile = "3"
 
 # Every published core2 release is yanked, and multihash-codetable 0.1 (pulled in by
 # beetswap 0.5) still requires core2 0.4. Pin the upstream source at its 0.4.0 commit.

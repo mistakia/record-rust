@@ -2,3 +2,4 @@
 //! networking and replication, built on `record-core`.
 
 pub mod net;
+pub mod store;

@@ -30,3 +30,20 @@ rust-unixfs.workspace = true
 hex.workspace = true
 yamux.workspace = true
 tracing.workspace = true
+rusqlite.workspace = true
+aes-gcm.workspace = true
+pbkdf2.workspace = true
+sha2.workspace = true
+sha3.workspace = true
+k256.workspace = true
+indexmap.workspace = true
+rand.workspace = true
+bs58.workspace = true
+ipld-core.workspace = true
+cid.workspace = true
+thiserror = "2"
+data-encoding = "2"
+
+[dev-dependencies]
+cid.workspace = true
+tempfile.workspace = true
