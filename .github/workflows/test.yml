@@ -118,27 +118,15 @@ jobs:
         env:
           RECORD_NODE_BINARY: ${{ github.workspace }}/target/release/record-node
         run: |
-          # Cases excluded by exact title, each needing a libp2p peer this
-          # node cannot reach until the networking phase runs a swarm.
-          excluded=(
-            # Pairs two loopback nodes and waits for each to list the other in GET /peers.
-            '[node contract] config network.bootstrap connects the node to the named loopback peer'
-            # Reserves a relay circuit on a second loopback node running relay_server.
-            '[node contract] config network.relay_address is accepted and a relayed node reserves on a loopback node running relay_server'
-          )
           # The chapter 7 operation only replication cases send (a reader
           # checking it holds a replicated blob); it goes when that file
           # turns on with the networking phase.
           deferred=(
             '{"method":"HEAD","template":"/audio/{cid}"}'
           )
-          skip=()
-          for title in "${excluded[@]}"; do
-            skip+=("--test-skip-pattern=^$(printf '%s' "$title" | sed 's/[][\.*^$()+?{}|/]/\\&/g')\$")
-          done
           export RECORD_CONFORMANCE_COVERAGE_FILE="$RUNNER_TEMP/conformance-coverage.jsonl"
           : > "$RECORD_CONFORMANCE_COVERAGE_FILE"
-          node --test --test-concurrency=1 "${skip[@]}" \
+          node --test --test-concurrency=1 \
             cases/node-contract-conformance.test.mjs \
             cases/token-cli-conformance.test.mjs \
             cases/http-api-conformance.test.mjs \

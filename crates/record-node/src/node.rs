@@ -1,8 +1,10 @@
 //! The node's lifecycle (§8.4): open the peer, which locks the data
-//! directory first, start the census when configured, serve the API on the
-//! loopback listener and the remote listener, and on SIGTERM or SIGINT close
-//! the WebSockets, drain the listeners, write the census's partial row and
-//! release the directory. Readiness is the first `GET /settings` answered.
+//! directory first, start the libp2p swarm with the stored peer key when a
+//! network is configured, start the census when configured, serve the API on
+//! the loopback listener and the remote listener, and on SIGTERM or SIGINT
+//! stop the swarm, close the WebSockets, drain the listeners, write the
+//! census's partial row and release the directory. Readiness is the first
+//! `GET /settings` answered.
 
 use std::sync::Arc;
 
@@ -31,6 +33,21 @@ pub async fn serve(config: NodeConfig) -> Result<(), Failure> {
             OpenError::Failed(message) => failed(message),
         })?;
     let peer = Arc::new(peer);
+    let network = match &config.peer.network {
+        Some(network_config) => {
+            let keypair = peer
+                .peer_keypair()
+                .ok_or_else(|| failed("a networked peer opened without a peer key".to_owned()))?;
+            let blocks =
+                crate::store::Blockstore::open(peer.blocks_dir()).map_err(|error| failed(error.to_string()))?;
+            let network = crate::net::start(network_config, keypair, Arc::new(blocks))
+                .map_err(|error| failed(format!("the network did not start: {error}")))?;
+            let network = Arc::new(network);
+            peer.attach_network(Arc::clone(&network));
+            Some(network)
+        }
+        None => None,
+    };
     let census = if census_on {
         let census = Census::start(data_dir.join("census"), Box::new(NoNetwork))
             .map_err(|error| failed(format!("the census did not start: {error}")))?;
@@ -111,6 +128,9 @@ pub async fn serve(config: NodeConfig) -> Result<(), Failure> {
         _ = interrupt.recv() => "SIGINT",
     };
     println!("{signal_name}: stopping");
+    if let Some(network) = &network {
+        network.shutdown().await;
+    }
     if let Some(watcher) = watcher {
         watcher.abort();
     }

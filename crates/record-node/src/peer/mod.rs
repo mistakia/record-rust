@@ -6,8 +6,9 @@
 //!
 //! The identity's own libraries, links, pins and profile are derived from the
 //! identity library on every call, never stored beside it (§4.8). A node
-//! with a network config runs no libp2p swarm yet: it keeps its peer key and
-//! each library's paused state, and lists no peers.
+//! with a network config keeps its peer key and each library's paused
+//! state; the node attaches its running swarm, which `GET /peers` and the
+//! settings' addresses read.
 
 pub mod census;
 pub(crate) mod json;
@@ -15,7 +16,8 @@ pub(crate) mod operations;
 mod views;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, MutexGuard};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ipld_core::ipld::Ipld;
@@ -31,6 +33,7 @@ use tokio::sync::broadcast;
 
 use crate::config::PeerConfig;
 use crate::index::{entry_pins, Indexes};
+use crate::net::NetworkHandle;
 use crate::store::{DataDir, DataPaths, StoreError};
 
 pub use json::{ipld_to_json, json_to_ipld};
@@ -174,6 +177,7 @@ pub struct Peer {
     config: PeerConfig,
     state: Mutex<State>,
     events: broadcast::Sender<Value>,
+    network: OnceLock<Arc<NetworkHandle>>,
 }
 
 impl Peer {
@@ -213,7 +217,27 @@ impl Peer {
             config,
             state: Mutex::new(state),
             events,
+            network: OnceLock::new(),
         })
+    }
+
+    /// The libp2p peer key, when the network is configured.
+    pub fn peer_keypair(&self) -> Option<libp2p::identity::Keypair> {
+        self.lock().store.peer_key().map(|key| key.keypair().clone())
+    }
+
+    /// The directory the node's blocks live in.
+    pub fn blocks_dir(&self) -> PathBuf {
+        self.lock().store.paths().blocks()
+    }
+
+    /// Attach the running swarm; the first attached stays.
+    pub fn attach_network(&self, network: Arc<NetworkHandle>) {
+        let _ = self.network.set(network);
+    }
+
+    pub fn network(&self) -> Option<&Arc<NetworkHandle>> {
+        self.network.get()
     }
 
     pub fn config(&self) -> &PeerConfig {
@@ -237,7 +261,17 @@ impl Peer {
         let state = self.lock();
         let mut settings = serde_json::Map::new();
         settings.insert("peer_id".into(), Value::from(state.peer_id.clone()));
-        settings.insert("addresses".into(), Value::Array(Vec::new()));
+        let addresses = self
+            .network()
+            .map(|network| {
+                network
+                    .addresses()
+                    .iter()
+                    .map(|address| Value::from(address.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        settings.insert("addresses".into(), Value::Array(addresses));
         settings.insert("version".into(), Value::from(env!("CARGO_PKG_VERSION")));
         if let Some(network) = &self.config.network {
             settings.insert("network_mode".into(), Value::from(network.mode.as_str()));
@@ -245,9 +279,24 @@ impl Peer {
         Value::Object(settings)
     }
 
-    /// The connected libp2p peers: none until this node runs a swarm.
+    /// The connected libp2p peers. `library_addresses` stays empty until
+    /// this node keeps the libraries peers announce.
     pub fn peers(&self) -> Value {
-        Value::Array(Vec::new())
+        let Some(network) = self.network() else {
+            return Value::Array(Vec::new());
+        };
+        network
+            .peers()
+            .into_iter()
+            .map(|peer| {
+                json!({
+                    "peer_id": peer.peer_id.to_string(),
+                    "multiaddrs": peer.multiaddrs.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                    "connected_at_ms": peer.connected_at_ms,
+                    "library_addresses": [],
+                })
+            })
+            .collect()
     }
 }
 
