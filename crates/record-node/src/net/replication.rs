@@ -11,7 +11,7 @@ use record_core::content_id::{parse_base58btc, DAG_CBOR_CODEC};
 use record_core::dag_cbor::decode_canonical;
 use record_core::entry::SignedEntry;
 use record_core::message::ReplicationMessage;
-use record_core::signing::verify_entry;
+use record_core::signing::verify_entry_signature;
 use record_core::{Cid, Ipld};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -72,7 +72,7 @@ pub async fn replicate_index_only(
 ) -> Result<ReplicationReport> {
     let mut report = ReplicationReport::default();
 
-    let (manifest_cid, _) = parse_library_address(library_address)?;
+    let manifest_cid = parse_library_address(library_address)?.manifest_cid;
     let manifest: Manifest = fetch_object(session, &manifest_cid, options.fetch_timeout)
         .await
         .context("manifest")?;
@@ -116,7 +116,7 @@ pub async fn replicate_index_only(
                 bail!("entry {hash} is not a dag-cbor CID");
             }
             let entry: SignedEntry = decode_canonical(&blocks[cid]).with_context(|| format!("entry {hash}"))?;
-            if !verify_entry(&entry) {
+            if !verify_entry_signature(&entry) {
                 report.signature_failures += 1;
                 continue;
             }
