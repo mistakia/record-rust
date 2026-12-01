@@ -41,11 +41,12 @@ use libp2p::swarm::{ConnectionId, SwarmEvent};
 use libp2p::{autonat, gossipsub, identify, kad, mdns, relay, upnp, Multiaddr, PeerId, Swarm};
 use record_core::Cid;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::config::{NetworkConfig, NetworkMode};
 use crate::net::behaviour::{build_behaviour, Behaviour, BehaviourEvent, Parts};
 use crate::net::blockstore::{verify_block, NetworkBlockstore};
+use crate::net::fetches::{BlockReply, Fetches};
 use crate::net::gate::{is_circuit, is_private, last_peer_id, Gate};
 use crate::net::rendezvous::Rendezvous;
 use crate::net::transport::build_transport;
@@ -111,8 +112,6 @@ struct Published {
     /// Each topic's remote subscribers.
     topics: HashMap<String, BTreeSet<PeerId>>,
 }
-
-type BlockReply = oneshot::Sender<Option<Vec<u8>>>;
 
 enum Command {
     Dial {
@@ -189,7 +188,6 @@ impl SwarmView {
 
 pub struct NetworkHandle {
     peer_id: PeerId,
-    blocks: Arc<Blockstore>,
     mode: NetworkMode,
     announce_addresses: Vec<Multiaddr>,
     commands: mpsc::UnboundedSender<Command>,
@@ -319,16 +317,7 @@ impl NetworkHandle {
         let (reply, answer) = oneshot::channel();
         let deadline = Instant::now() + timeout;
         self.commands.send(Command::FetchBlock { cid, deadline, reply }).ok()?;
-        let bytes = answer.await.ok().flatten()?;
-        let blocks = Arc::clone(&self.blocks);
-        tokio::task::spawn_blocking(move || {
-            verify_block(&cid, &bytes).ok()?;
-            blocks.put_cid(&cid, &bytes).ok()?;
-            Some(bytes)
-        })
-        .await
-        .ok()
-        .flatten()
+        answer.await.ok().flatten()
     }
 
     /// Stop the swarm: stop listening, close every connection and wait for
@@ -424,7 +413,9 @@ pub fn start(config: &NetworkConfig, keypair: Keypair, blocks: Arc<Blockstore>) 
         events: events.clone(),
         gossip: gossip_events,
         dials: HashMap::new(),
-        fetches: HashMap::new(),
+        blocks,
+        fetches: Fetches::default(),
+        landing: JoinSet::new(),
         relay_circuit,
         circuit_listener: None,
         public_reservation: None,
@@ -453,7 +444,6 @@ pub fn start(config: &NetworkConfig, keypair: Keypair, blocks: Arc<Blockstore>) 
     });
     Ok(NetworkHandle {
         peer_id,
-        blocks,
         mode: config.mode,
         announce_addresses,
         commands,
@@ -490,7 +480,10 @@ struct Driver {
     events: broadcast::Sender<NetworkEvent>,
     gossip: mpsc::UnboundedSender<GossipEvent>,
     dials: HashMap<ConnectionId, oneshot::Sender<Result<PeerId, String>>>,
-    fetches: HashMap<beetswap::QueryId, (Instant, BlockReply)>,
+    blocks: Arc<Blockstore>,
+    fetches: Fetches,
+    /// Fetched blocks being verified and stored before their waiters hear.
+    landing: JoinSet<(Cid, Option<Vec<u8>>)>,
     /// A relayed node's relay and the circuit address it listens on.
     relay_circuit: Option<(PeerId, Multiaddr)>,
     circuit_listener: Option<CircuitListener>,
@@ -513,8 +506,10 @@ impl Driver {
                 command = commands.recv() => match command {
                     Some(Command::Dial { address, reply }) => self.dial(address, reply),
                     Some(Command::FetchBlock { cid, deadline, reply }) => {
-                        let query = self.swarm.behaviour_mut().bitswap.get(&cid);
-                        self.fetches.insert(query, (deadline, reply));
+                        if self.fetches.wait(cid, deadline, reply) {
+                            let query = self.swarm.behaviour_mut().bitswap.get(&cid);
+                            self.fetches.queried(cid, query);
+                        }
                     }
                     Some(Command::Subscribe { topic }) => {
                         if let Err(error) = self.swarm.behaviour_mut().gossipsub.subscribe(&gossipsub::IdentTopic::new(topic)) {
@@ -534,6 +529,11 @@ impl Driver {
                 },
                 _ = keeper.tick() => self.keep_relay_reservation(),
                 _ = sweep.tick() => self.expire_fetches(),
+                Some(landed) = self.landing.join_next(), if !self.landing.is_empty() => {
+                    if let Ok((cid, bytes)) = landed {
+                        self.fetches.landed(cid, bytes);
+                    }
+                }
             }
         }
         self.drain().await;
@@ -556,18 +556,8 @@ impl Driver {
     }
 
     fn expire_fetches(&mut self) {
-        let now = Instant::now();
-        let expired: Vec<beetswap::QueryId> = self
-            .fetches
-            .iter()
-            .filter(|(_, (deadline, reply))| *deadline <= now || reply.is_closed())
-            .map(|(query, _)| *query)
-            .collect();
-        for query in expired {
+        for query in self.fetches.expire(Instant::now()) {
             self.swarm.behaviour_mut().bitswap.cancel(query);
-            if let Some((_, reply)) = self.fetches.remove(&query) {
-                let _ = reply.send(None);
-            }
         }
     }
 
@@ -818,15 +808,17 @@ impl Driver {
                 }
             }
             BehaviourEvent::Bitswap(beetswap::Event::GetQueryResponse { query_id, data }) => {
-                if let Some((_, reply)) = self.fetches.remove(&query_id) {
-                    let _ = reply.send(Some(data));
+                if let Some(cid) = self.fetches.answered(query_id) {
+                    let blocks = Arc::clone(&self.blocks);
+                    self.landing.spawn_blocking(move || {
+                        let stored = verify_block(&cid, &data).is_ok() && blocks.put_cid(&cid, &data).is_ok();
+                        (cid, stored.then_some(data))
+                    });
                 }
             }
             BehaviourEvent::Bitswap(beetswap::Event::GetQueryError { query_id, error }) => {
                 tracing::debug!(%error, "bitswap fetch failed");
-                if let Some((_, reply)) = self.fetches.remove(&query_id) {
-                    let _ = reply.send(None);
-                }
+                self.fetches.failed(query_id);
             }
             _ => {}
         }
