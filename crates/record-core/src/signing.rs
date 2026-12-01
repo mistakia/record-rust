@@ -72,14 +72,22 @@ pub fn is_compressed_public_key_hex(key: &str) -> bool {
     (key.starts_with("02") || key.starts_with("03")) && crate::value::is_lower_hex(key, 66)
 }
 
-/// §3.4.4: any valid ECDSA signature verifies, high-S included, since the
-/// spec does not require low-S and rejecting it would split peers. A
-/// malformed key or signature is a failed verification, not an error.
+/// §3.4.4: a signature verifies only in its one encoding, lowercase hex of
+/// strict DER with s at most half the curve order. Any other encoding of a
+/// valid signature, uppercase hex or the high-S twin (r, n - s), would hash
+/// to a twin entry with the same next, so it fails. `from_der` is strict
+/// DER. A malformed key or signature is a failed verification, not an error.
 pub fn verify_entry_signature(entry: &SignedEntry) -> bool {
     let verify = || -> Option<bool> {
+        if !is_lowercase_hex_bytes(&entry.sig) {
+            return Some(false);
+        }
         let verifying_key = VerifyingKey::from_sec1_bytes(&hex::decode(&entry.key).ok()?).ok()?;
         let signature = Signature::from_der(&hex::decode(&entry.sig).ok()?).ok()?;
-        let signature = signature.normalize_s().unwrap_or(signature);
+        // normalize_s returns a signature only when s is high.
+        if signature.normalize_s().is_some() {
+            return Some(false);
+        }
         Some(
             verifying_key
                 .verify(&signing_digest(&entry.unsigned()), &signature)
@@ -87,4 +95,56 @@ pub fn verify_entry_signature(entry: &SignedEntry) -> bool {
         )
     };
     verify().unwrap_or(false)
+}
+
+/// Lowercase hex of whole bytes, of any length.
+fn is_lowercase_hex_bytes(text: &str) -> bool {
+    !text.is_empty() && text.len().is_multiple_of(2) && crate::value::is_lower_hex(text, text.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entry::Clock;
+    use crate::Ipld;
+
+    fn signed_entry() -> SignedEntry {
+        let mut private_key = [0u8; 32];
+        private_key[31] = 2;
+        let identity = RecordIdentity::from_private_key_bytes(&private_key).unwrap();
+        identity.sign(UnsignedEntry {
+            id: "/record/test/library".to_owned(),
+            payload: Ipld::Null,
+            next: vec![],
+            refs: vec![],
+            v: 2,
+            clock: Clock {
+                id: identity.public_key_hex(),
+                time: 1,
+            },
+        })
+    }
+
+    #[test]
+    fn only_lowercase_low_s_der_verifies() {
+        let entry = signed_entry();
+        assert!(verify_entry_signature(&entry));
+
+        let uppercase = SignedEntry {
+            sig: entry.sig.to_uppercase(),
+            ..entry.clone()
+        };
+        assert_ne!(uppercase.sig, entry.sig);
+        assert!(!verify_entry_signature(&uppercase));
+
+        let signature = Signature::from_der(&hex::decode(&entry.sig).unwrap()).unwrap();
+        let (r, s) = signature.split_scalars();
+        let high_s = Signature::from_scalars(r, -*s).unwrap();
+        assert!(high_s.normalize_s().is_some(), "the twin is high-S");
+        let high_s = SignedEntry {
+            sig: hex::encode(high_s.to_der().as_bytes()),
+            ..entry.clone()
+        };
+        assert!(!verify_entry_signature(&high_s));
+    }
 }

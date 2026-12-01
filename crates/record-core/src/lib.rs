@@ -1,4 +1,4 @@
-//! Record protocol core (spec v2.2.4): DAG-CBOR models and content IDs,
+//! Record protocol core (spec v2.3.0): DAG-CBOR models and content IDs,
 //! entry signing, records and operations, the access-control chain and
 //! library addresses, capabilities, the oplog with merge and current state,
 //! identity-library state, network message codecs, fingerprint rules, and
