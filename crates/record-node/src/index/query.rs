@@ -31,7 +31,7 @@ pub const QUERY_INDEX_FILE: &str = "query-index.sqlite";
 
 /// Bump with any change to what `Oplog::verify_entry` accepts, so the next
 /// open re-verifies every cached entry instead of restoring it.
-pub const VERIFICATION_RULES_VERSION: i64 = 1;
+pub const VERIFICATION_RULES_VERSION: i64 = 2;
 
 const SCHEMA: Schema = Schema {
     version: "1",
