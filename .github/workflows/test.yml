@@ -12,7 +12,7 @@ concurrency:
 env:
   # record-docs commit whose vectors and conformance suite this repo is held
   # to. Bump it on purpose, as record-docs pins RECORD_NODE_COMMIT.
-  RECORD_DOCS_COMMIT: 9501418989c9a2a46a2e413966fda512aa502a96
+  RECORD_DOCS_COMMIT: d2197e491b47c5e101dff2814ff9a1ebcfc222ea
   # record-node commit the storage fixture was written by, the round trip
   # hands the Rust writes back to (scripts/make-fixture-data-dir.mjs), and
   # whose cli/fetch-toolchain.sh supplies the pinned ffmpeg 9.1 and fpcalc
@@ -84,10 +84,8 @@ jobs:
         env:
           RECORD_NODE_DIR: ${{ github.workspace }}/record-node
 
-  # The record-docs conformance suite against the release binary, for the
-  # case files turned on so far. The network-dependent cases, and the one
-  # chapter 7 operation only the replication file sends, are listed in this
-  # one step; each goes when the networking phase lands.
+  # The whole record-docs conformance suite against the release binary:
+  # every case file, then the chapter 7 coverage check.
   conformance:
     runs-on: ubuntu-latest
     steps:
@@ -118,3 +116,58 @@ jobs:
         env:
           RECORD_NODE_BINARY: ${{ github.workspace }}/target/release/record-node
         run: npm test
+
+  # The replication file with a Rust node and record-node 908a4fb paired,
+  # each way round: RECORD_NODE_BINARY is the writer of every two-node case,
+  # RECORD_NODE_PEER_BINARY the reader (record-docs conformance/README.md).
+  # The file runs alone, so the coverage check, which needs every case file,
+  # is not run here.
+  mixed-pair:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        writer: [rust, typescript]
+    steps:
+      - name: Check out record-rust
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Check out record-docs at the pinned commit
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: mistakia/record-docs
+          ref: ${{ env.RECORD_DOCS_COMMIT }}
+          path: record-docs
+      - name: Check out record-node at the pinned commit
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: mistakia/record-node
+          ref: ${{ env.RECORD_NODE_COMMIT }}
+          path: record-node
+      - name: Install bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.0
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.22.1
+      # dist/ is committed, so record-node needs its dependencies but no build.
+      - name: Install record-node dependencies
+        working-directory: record-node
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install pinned ffmpeg and fpcalc
+        run: sh record-node/cli/fetch-toolchain.sh "$RUNNER_TEMP/audio-tools" >> "$GITHUB_PATH"
+      - name: Build the release binary
+        run: cargo build --release -p record-node
+      - name: Name the writer and reader binaries
+        run: |
+          printf '#!/bin/sh\nexec node %s/record-node/dist/cli.js "$@"\n' "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/record-node-typescript"
+          chmod +x "$RUNNER_TEMP/record-node-typescript"
+          rust="$GITHUB_WORKSPACE/target/release/record-node"
+          typescript="$RUNNER_TEMP/record-node-typescript"
+          if [ "${{ matrix.writer }}" = rust ]; then writer=$rust; reader=$typescript; else writer=$typescript; reader=$rust; fi
+          echo "RECORD_NODE_BINARY=$writer" >> "$GITHUB_ENV"
+          echo "RECORD_NODE_PEER_BINARY=$reader" >> "$GITHUB_ENV"
+      - name: Run the replication file with the pair
+        working-directory: record-docs/conformance
+        run: node --test --test-concurrency=1 cases/replication-conformance.test.mjs
