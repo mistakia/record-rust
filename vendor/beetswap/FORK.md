@@ -23,6 +23,15 @@ Every `.rs` file is byte-identical to the 0.5.0 crate. The differences:
 - Not copied: `.github/`, `.gitignore`, the crate's `Cargo.lock` (the workspace lock governs)
   and its generated `Cargo.toml`.
 
+## Tests
+
+CI runs this crate's unit tests only (`cargo test -p beetswap --lib`). Its integration tests in
+`tests/bitswap.rs` are upstream's and time-sensitive: they wait on fixed 200 to 300 ms sleeps and
+a request with no timeout. On two cores with six runs in parallel, 10 of 300 runs of the file
+failed (2026-12-03): `test_chain_of_nodes` and `test_node_with_data_coming_online` missed their
+sleeps, and `test_client_request`, `test_server_request`, `test_node_with_data_coming_online` and
+`test_node_wishlist_updates` hung, as `test_node_with_invalid_data` once did in about 31 workspace runs. Run them at a refresh, on an idle machine.
+
 ## Refresh
 
 1. Get the new release's source: the unpacked crate under `$CARGO_HOME/registry/src/` once any
@@ -33,5 +42,5 @@ Every `.rs` file is byte-identical to the 0.5.0 crate. The differences:
 3. Reapply the manifest changes above that the release still needs, and drop the ones it made
    moot; if upstream now supports the workspace's libp2p, delete this fork and depend on the
    crate.
-4. Run `cargo test -p beetswap`, `cargo clippy --workspace --all-targets -- -D warnings` and
+4. Run `cargo test -p beetswap`, its integration tests included, `cargo clippy --workspace --all-targets -- -D warnings` and
    `cargo tree -i core2`, then update the commit and the list above.

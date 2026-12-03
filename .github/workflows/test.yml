@@ -51,8 +51,11 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # The vendored beetswap's integration tests (vendor/beetswap/tests/)
+      # wait on fixed sleeps and hang or fail about one run in thirty on a
+      # starved runner; they run at a fork refresh instead (FORK.md).
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --exclude beetswap && cargo test -p beetswap --lib
         env:
           RECORD_DOCS_DIR: ${{ github.workspace }}/record-docs
 
