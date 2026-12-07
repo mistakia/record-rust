@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Rust implementation of the Record protocol, being built to parity with the TypeScript record-node: it passes the record-docs conformance suite as `RECORD_NODE_BINARY` and every JSON vector, and reads and writes a record-node data directory unchanged. The task is `user:task/record/build-rust-record-node-to-parity.md`; the migration it serves is `user:task/record/migrate-record-to-rust-implementation.md`.
+Rust implementation of the Record protocol, at parity with the TypeScript record-node: it passes the record-docs conformance suite as `RECORD_NODE_BINARY` and every JSON vector, reads and writes a record-node data directory unchanged, and matched canonical in the offline comparison and as an `index_only` shadow. The migration it serves is `user:task/record/migrate-record-to-rust-implementation.md`. Known gap: content fetch over a relay circuit stalls (`user:task/record/fix-record-rust-content-fetch-over-relay-circuit.md`).
 
 ## Layout
 
