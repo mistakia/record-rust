@@ -12,7 +12,7 @@ concurrency:
 env:
   # record-docs commit whose vectors and conformance suite this repo is held
   # to. Bump it on purpose, as record-docs pins RECORD_NODE_COMMIT.
-  RECORD_DOCS_COMMIT: ac80de1fb6c8e3153be3e941534b8dabded8bc3e
+  RECORD_DOCS_COMMIT: 825762381ebb8749c542235d0e2b67ea2d395edf
   # record-node commit the storage fixture was written by, the round trip
   # hands the Rust writes back to (scripts/make-fixture-data-dir.mjs), and
   # whose cli/fetch-toolchain.sh supplies the pinned ffmpeg 9.1 and fpcalc
@@ -114,6 +114,11 @@ jobs:
         run: sh record-node/cli/fetch-toolchain.sh "$RUNNER_TEMP/audio-tools" >> "$GITHUB_PATH"
       - name: Build the release binary
         run: cargo build --release -p record-node
+      # The suite's wire peer needs its libp2p stack; none of it runs an
+      # install script.
+      - name: Install the suite's dependencies
+        working-directory: record-docs/conformance
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Run every case file and the coverage check
         working-directory: record-docs/conformance
         env:
